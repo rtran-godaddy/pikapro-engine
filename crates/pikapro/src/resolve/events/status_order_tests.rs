@@ -190,7 +190,7 @@ fn status_handler_lists_and_tie_draws_match_showdown() {
                                 let sort_seed = Seed::ShowdownGen5([0, 0, (seed >> 16) as u16, seed as u16]);
                                 b.rng = BattleRng::new(sort_seed);
                                 b.rng.enable_trace();
-                                speed_sort(&mut list, &mut b.rng, Handler::compare);
+                                crate::resolve::queue::speed_sort(&mut list, &mut b.rng, Handler::compare);
                                 out.push(list.iter().map(|h| describe(&b, h)).collect::<Vec<_>>().join(","));
                                 let draws = b.rng.take_trace();
                                 let after_sort = b.rng.clone();

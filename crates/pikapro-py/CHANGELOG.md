@@ -34,6 +34,15 @@ crates have their own [changelog](../../CHANGELOG.md).
   their base species' learnsets, and Greninja-Bond is no longer
   event-only, so a team with either may validate differently.
 
+## 0.3.0+outcomes.1 (2026-12-24)
+
+### Added
+
+- Named outcomes (prototype): `Battle.set_outcomes`, `outcome_report`, `record_outcomes`,
+  `recorded_outcomes` and `fork(outcomes=...)`
+  choose the result of hits, critical hits, damage rolls, chances, speed
+  ties, durations and numbers of hits. Everything else stays random.
+
 ## 0.3.0 (2026-12-02)
 
 ### Changed (breaking)

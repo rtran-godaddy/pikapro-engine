@@ -4,7 +4,7 @@ members = ["crates/pikapro-data", "crates/pikapro", "crates/pikapro-protocol", "
 default-members = ["crates/pikapro-data", "crates/pikapro", "crates/pikapro-protocol", "crates/pikapro-validate", "crates/pikapro-teams", "crates/pikapro-server", "crates/pikapro-cli", "crates/pikapro-conformance", "crates/pikapro-showdown-server", "crates/pikapro-view", "crates/pikapro-rl", "benches"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"

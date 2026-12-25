@@ -26,6 +26,7 @@ use pikapro_data::{Stat, StatBoosts, Type};
 use crate::battle::Battle;
 use crate::event::{BattleEvent, Cause, EffectName, LineArg};
 use crate::format::Mechanics;
+use crate::outcome::chance_of;
 use crate::resolve::boosts::one_boost;
 use crate::resolve::events::{self, Boosts, Condition, Effect, EventCtx, Relay};
 use crate::resolve::{actor, boosts, damage_by, field, heal_by, hp_fraction, manipulation, status, switching};
@@ -114,7 +115,7 @@ pub(super) fn run(battle: &mut Battle, ev: &mut EventCtx<'_>, holder: Position, 
         // (no move data: no category) counts.
         (a::QUICK_DRAW, Event::FractionalPriority, On) => {
             let damaging = ev.move_data().is_none_or(|d| d.category != MoveCategory::Status);
-            if damaging && battle.rng.chance(3, 10) {
+            if damaging && battle.chance_named(3, 10, || chance_of("quickdraw", holder)) {
                 super::activate(battle, holder, ability);
                 return Some(Relay::Num(1));
             }
@@ -172,7 +173,7 @@ pub(super) fn run(battle: &mut Battle, ev: &mut EventCtx<'_>, holder: Position, 
         // `onResidual` (order 5, sub-order 3): cured 33% of the time.
         (a::SHED_SKIN, Event::Residual, On) => {
             let statused = battle.state.at(holder).is_some_and(|m| m.hp > 0 && m.status != Status::None);
-            if statused && battle.rng.chance(33, 100) {
+            if statused && battle.chance_named(33, 100, || chance_of("shedskin", holder)) {
                 super::activate(battle, holder, ability);
                 status::cure_status(battle, holder);
             }
@@ -626,7 +627,7 @@ fn healer(battle: &mut Battle, holder: Position) -> Option<Relay> {
     }
     for ally in allies.iter().copied() {
         let statused = battle.state.at(ally).is_some_and(|m| m.status != Status::None);
-        if statused && battle.rng.chance(num, den) {
+        if statused && battle.chance_named(num, den, || chance_of("healer", holder).target(ally)) {
             super::activate(battle, holder, a::HEALER);
             status::cure_status(battle, ally);
         }

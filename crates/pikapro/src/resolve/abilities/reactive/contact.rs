@@ -14,6 +14,7 @@ use super::{active_move_id, boost, mon, show};
 use crate::battle::Battle;
 use crate::event::{BattleEvent, Cause, EffectName, LineArg};
 use crate::format::Mechanics;
+use crate::outcome::chance_of;
 use crate::resolve::abilities::{self as abilities, SetAbilityKind};
 use crate::resolve::boosts::one_boost;
 use crate::resolve::events::{self, Effect, EventCtx, Relay};
@@ -98,7 +99,14 @@ pub(super) fn damaging_hit(
                 a::FLAME_BODY => StatusId::Burn,
                 _ => StatusId::Poison,
             };
-            if contact(battle, false) && battle.rng.chance(3, 10) {
+            let name = match ability {
+                a::STATIC => "static",
+                a::FLAME_BODY => "flamebody",
+                _ => "poisonpoint",
+            };
+            if contact(battle, false)
+                && battle.chance_named(3, 10, || chance_of(name, holder).target(source).of_move(move_id))
+            {
                 status::set_status_from(battle, source, status, Some(holder), effect, true);
             }
         }
@@ -120,7 +128,9 @@ pub(super) fn damaging_hit(
         }
         // Contact: 30% to infatuate the attacker.
         a::CUTE_CHARM => {
-            if contact(battle, false) && battle.rng.chance(3, 10) {
+            if contact(battle, false)
+                && battle.chance_named(3, 10, || chance_of("cutecharm", holder).target(source).of_move(move_id))
+            {
                 volatiles::add_volatile_from(battle, source, "attract", Some(holder), true, effect);
             }
         }
@@ -131,7 +141,7 @@ pub(super) fn damaging_hit(
             if !disabled
                 && !data.flags.contains(MoveFlags::FUTURE_MOVE)
                 && move_id != moves::STRUGGLE
-                && battle.rng.chance(3, 10)
+                && battle.chance_named(3, 10, || chance_of("cursedbody", holder).target(source).of_move(move_id))
             {
                 volatiles::add_volatile_from(battle, source, "disable", Some(holder), true, effect);
             }
@@ -306,12 +316,14 @@ pub(super) fn source_damaging_hit(
         // `checkMoveMakesContact(move, target, source)`: the target's
         // Protective Pads count.
         a::POISON_TOUCH => {
-            if abilities::makes_contact(battle, &data, target, holder, None) && battle.rng.chance(3, 10) {
+            if abilities::makes_contact(battle, &data, target, holder, None)
+                && battle.chance_named(3, 10, || chance_of("poisontouch", holder).target(target))
+            {
                 status::set_status_from(battle, target, StatusId::Poison, Some(holder), effect, true);
             }
         }
         a::TOXIC_CHAIN => {
-            if battle.rng.chance(3, 10) {
+            if battle.chance_named(3, 10, || chance_of("toxicchain", holder).target(target)) {
                 status::set_status_from(battle, target, StatusId::Toxic, Some(holder), effect, true);
             }
         }

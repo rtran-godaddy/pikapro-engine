@@ -3,6 +3,14 @@
   <img src="docs/assets/logo-dark.png#gh-dark-mode-only" alt="pikapro-engine" height="70">
 </h1>
 
+> **This branch is a modified copy** of
+> [spedr/pikapro-engine](https://github.com/spedr/pikapro-engine) 0.3.0, not
+> an official release. It adds named outcomes: chosen results for some of a
+> turn's random draws (see `Battle.set_outcomes` in
+> [the simulator docs](docs/python/simulator.md)). Its version is
+> `0.3.0+outcomes.N`, it is not on PyPI, and its builds are under this fork's
+> releases.
+
 pikapro is the battle simulator behind
 [mikumiku](https://www.smogon.com/forums/threads/mikumiku37-a-self-play-vgc-bot-reached-1-on-the-vgc-reg-m-c-ladder.3789199/),
 a Pokémon VGC bot. It's written in Rust and plays Gen 9 and Pokémon

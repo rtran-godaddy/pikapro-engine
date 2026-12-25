@@ -153,6 +153,8 @@ pub struct Battle {
     /// Legal actions for each side's current request, computed once per
     /// request (see [`Battle::refresh_legal`]).
     pub(crate) legal: [LegalActions; 2],
+    /// The named outcomes and the record of draws; `None` for neither.
+    pub(crate) outcomes: Option<Box<crate::outcome::Outcomes>>,
 }
 
 impl Battle {
@@ -210,6 +212,7 @@ impl Battle {
             handler_calls: 0,
             fresh_speeds: 0,
             legal: [LegalActions::default(); 2],
+            outcomes: None,
             format,
         };
         // Showdown builds p1's Pokémon, then p2's (`setPlayer`), drawing a
@@ -433,8 +436,8 @@ impl Battle {
     /// that continues the same stream.)
     ///
     /// The copy keeps everything else: the state, the requests and any
-    /// choice already submitted for them, the events so far, and the RNG
-    /// trace setting. Its [`seed`](Battle::seed) is `seed`.
+    /// choice already submitted for them, the events so far, the named
+    /// outcomes, and the RNG trace setting. Its [`seed`](Battle::seed) is `seed`.
     pub fn fork(&self, seed: Seed) -> Battle {
         let mut rng = BattleRng::new(seed);
         if self.rng.is_tracing() {
@@ -470,6 +473,7 @@ impl Battle {
             handler_calls,
             fresh_speeds,
             legal,
+            outcomes,
         } = self;
         Battle {
             format: format.clone(),
@@ -496,6 +500,7 @@ impl Battle {
             handler_calls: *handler_calls,
             fresh_speeds: *fresh_speeds,
             legal: *legal,
+            outcomes: outcomes.clone(),
         }
     }
 

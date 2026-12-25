@@ -31,13 +31,14 @@ use pikapro_data::gen9::moves as ids;
 use pikapro_data::{MoveCategory, MoveFlags, MoveId, MoveTarget, Stat};
 
 use super::handlers::{Callback, Handler, Handlers, Holder, sub_order, vol};
-use super::queue::{self, Action, ActionKind, speed_sort};
+use super::queue::{self, Action, ActionKind};
 use super::{DamageSource, actor, apply_damage, moves};
 use super::{conditions, field};
 
 use crate::battle::Battle;
 use crate::event::{BattleEvent, CantReason, Volatile};
 use crate::format::Mechanics;
+use crate::outcome::{Label, OutcomeKind, chance_of};
 use crate::state::{Position, SideId, Volatiles};
 
 /// Showdown's `recharge` pseudo-move: what a Pokémon with `mustrecharge` is
@@ -219,6 +220,9 @@ pub(crate) fn add_volatile_from(
             let axe_kick = effect == super::events::Effect::Move(ids::AXE_KICK);
             let min = if axe_kick { 3 } else { 2 };
             let time = battle.rng.random_range(min, 6) as u8;
+            let time = battle.number_named(time, min as u8, 5, || {
+                Label::new(OutcomeKind::Turns).effect("confusion").maybe_user(source).target(target)
+            });
             mon_mut(battle, target).volatile_counters.confusion = time;
             true
         }
@@ -431,7 +435,7 @@ pub(crate) fn disable_moves(battle: &mut Battle, pos: Position) {
     // `onDisableMove`, sorted with them.
     let event = pikapro_data::Event::DisableMove;
     super::events::collect_into(battle, event, super::events::Target::Pokemon(pos), None, &mut handlers);
-    speed_sort(&mut handlers, &mut battle.rng, Handler::compare);
+    super::handlers::sort_handlers(battle, &mut handlers);
     let mut disabled = [false; crate::state::MAX_MOVES];
     let count = battle.state.at(pos).expect("checked above").moves.len();
     // Both only read: a foe's Imprison is looked for once.
@@ -686,7 +690,7 @@ fn confusion_before_move(battle: &mut Battle, handler: &Handler) -> bool {
     }
     let a = actor(battle, pos);
     battle.emit(BattleEvent::VolatileActivate { actor: a, volatile: Volatile::Confusion });
-    if !battle.rng.chance(33, 100) {
+    if !battle.chance_named(33, 100, || chance_of("confusionself", pos)) {
         return true;
     }
     // `this.activeTarget = pokemon` (Unaware then leaves its stages alone).
@@ -709,7 +713,10 @@ fn confusion_damage(battle: &mut Battle, pos: Position, base_power: u32) -> u32 
     // `tr(baseDamage, 16)` (not in custom games: `Math.trunc`), then the
     // `randomizer` roll.
     let base = if battle.format.cartridge_overflow { base % (1 << 16) } else { base };
-    let damage = base * (100 - battle.rng.random(16)) / 100;
+    let roll = 100 - battle.rng.random(16) as u8;
+    let roll = battle
+        .number_named(roll, 85, 100, || Label::new(OutcomeKind::Damage).effect("confusion").user(pos).target(pos));
+    let damage = base * u32::from(roll) / 100;
     damage.max(1)
 }
 

@@ -46,6 +46,7 @@ use super::targeting::{self, Loc, Targets};
 use super::{HealSource, actor, apply_heal, position_of_mon, switching};
 use crate::battle::Battle;
 use crate::event::{Actor, BattleEvent, FailNote, MoveFrom};
+use crate::outcome::chance_of;
 use crate::state::{Boosts, MoveSlot, PokemonState, Position, SideId, Status, TransformBase, Volatiles};
 use crate::stats::calc_stat;
 use crate::util::StackVec;
@@ -705,7 +706,7 @@ fn ally_switch_prepare_hit(battle: &mut Battle, user: Position) -> bool {
     }
     // `onRestart`.
     let counter = mon.volatile_counters.ally_switch_counter.max(1);
-    if !battle.rng.chance(1, counter as u32) {
+    if !battle.chance_named(1, counter as u32, || chance_of("allyswitch", user)) {
         battle.state.at_mut(user).expect("checked above").volatiles.clear(Volatiles::ALLY_SWITCH);
         return false;
     }

@@ -530,7 +530,7 @@ fn neutralizing_gas_end(battle: &mut Battle, holder: Position) {
     ability_state_mut(battle, holder).ending = true;
     let mut sorted: crate::util::StackVec<(Position, i32), 4> =
         active.iter().map(|&p| (p, mon(battle, p).speed)).collect();
-    queue::speed_sort_by_speed(&mut sorted, &mut battle.rng);
+    queue::sort_active(battle, &mut sorted);
     let dex = battle.format.dex;
     for (pos, _) in sorted.iter().copied() {
         if pos == holder {

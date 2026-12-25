@@ -353,6 +353,13 @@ pub(crate) fn speed_sort_by_speed(list: &mut [(Position, i32)], rng: &mut Battle
     }
 }
 
+/// [`speed_sort_by_speed`] with the battle's draws and named ties.
+#[inline(always)]
+pub(crate) fn sort_active(battle: &mut Battle, list: &mut [(Position, i32)]) {
+    speed_sort_by_speed(list, &mut battle.rng);
+    battle.ties_named("effects", list, |a, b| a.1 == b.1, |a| Some(a.0));
+}
+
 /// The draws of [`speed_sort_by_speed`] on `list`, for a caller that
 /// never reads the order (an `eachEvent` that runs no handler): the
 /// selection sort shuffles each group of equal speeds, fastest group
@@ -767,6 +774,19 @@ pub(crate) fn insert_choice(battle: &mut Battle, action: Action, mid_turn: bool)
 /// already are), and with any, the list goes to `speed_sort` untouched.
 /// Debug builds check every such sort against `speed_sort`.
 pub(crate) fn sort(battle: &mut Battle) {
+    sort_drawn(battle);
+    if battle.outcomes.is_some() {
+        let mut list: Vec<Action> = battle.queue.as_slice().to_vec();
+        let at: Vec<Option<Position>> = list.iter().map(|a| a.mon.and_then(|m| position_of_mon(battle, m))).collect();
+        let mut order: Vec<usize> = (0..list.len()).collect();
+        let tied = |&a: &usize, &b: &usize| list[a].compare(&list[b]) == Ordering::Equal;
+        battle.ties_named("actions", &mut order, tied, |&i| at[i]);
+        list = order.iter().map(|&i| list[i]).collect();
+        battle.queue.as_mut_slice().copy_from_slice(&list);
+    }
+}
+
+fn sort_drawn(battle: &mut Battle) {
     let list = battle.queue.as_mut_slice();
     let len = list.len();
     if !(2..=8).contains(&len) {
