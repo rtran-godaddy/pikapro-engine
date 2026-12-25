@@ -729,6 +729,7 @@ pub(crate) fn try_primary_hit(
         };
         // `if (damage > sub.hp) damage = sub.hp; sub.hp -= damage`, exactly:
         // a substitute can be left at x.5 HP.
+        battle.record_query_damage(t, halves / 2);
         let sub_halves = u32::from(mon(battle, t).volatile_counters.substitute_hp_halves);
         let halves = halves.min(sub_halves);
         let left = sub_halves - halves;

@@ -31,6 +31,8 @@ mod outcome;
 #[cfg(feature = "python")]
 mod python;
 #[cfg(feature = "python")]
+mod query;
+#[cfg(feature = "python")]
 mod rl;
 #[cfg(feature = "python")]
 mod session;

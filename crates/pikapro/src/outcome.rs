@@ -164,12 +164,23 @@ struct Drawn {
     value: OutcomeValue,
 }
 
+/// Captures raw move damage (before capping at the target's HP or substitute
+/// HP) for `query::query_hit`. Stored inside [`Outcomes`] so normal battles
+/// pay no memory and no hot-path cost.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QueryDamageCapture {
+    pub target: Position,
+    pub hit: bool,
+    pub raw_damage: u32,
+}
+
 /// A battle's named outcomes and its record of draws. A battle without
 /// either has none of this (`Battle::outcomes` is `None`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Outcomes {
     names: Vec<Named>,
     record: Option<Vec<Drawn>>,
+    damage_capture: Option<QueryDamageCapture>,
 }
 
 /// The name that decided a draw, to report that its result did nothing.
@@ -379,7 +390,7 @@ impl Battle {
             .map(|name| Named { name, came_up: 0, set: 0, impossible: 0, overruled: 0, why: "" })
             .collect();
         if !names.is_empty() || record.is_some() {
-            self.outcomes = Some(Box::new(Outcomes { names, record }));
+            self.outcomes = Some(Box::new(Outcomes { names, record, damage_capture: None }));
         }
     }
 
@@ -414,7 +425,7 @@ impl Battle {
         let names = self.outcomes.take().map(|o| o.names).unwrap_or_default();
         let record = on.then(Vec::new);
         if !names.is_empty() || on {
-            self.outcomes = Some(Box::new(Outcomes { names, record }));
+            self.outcomes = Some(Box::new(Outcomes { names, record, damage_capture: None }));
         }
     }
 
@@ -442,5 +453,39 @@ impl Battle {
             names.push(name);
         }
         names
+    }
+
+    /// Enables raw-damage capture for `target` during a damage-roll query.
+    pub(crate) fn set_query_damage_capture(&mut self, target: Position) {
+        let cap = Some(QueryDamageCapture { target, hit: false, raw_damage: 0 });
+        match &mut self.outcomes {
+            Some(o) => o.damage_capture = cap,
+            None => self.outcomes = Some(Box::new(Outcomes { names: Vec::new(), record: None, damage_capture: cap })),
+        }
+    }
+
+    /// Returns `(hit, raw_damage)` from raw-damage capture, clearing it.
+    pub(crate) fn take_query_damage_capture(&mut self) -> Option<(bool, u32)> {
+        self.outcomes.as_mut()?.damage_capture.take().map(|c| (c.hit, c.raw_damage))
+    }
+
+    /// Records raw move damage for `pos` before it is capped at HP.
+    #[inline(always)]
+    pub(crate) fn record_query_damage(&mut self, pos: Position, amount: u32) {
+        if self.outcomes.is_some() {
+            self.record_query_damage_cold(pos, amount);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_query_damage_cold(&mut self, pos: Position, amount: u32) {
+        if let Some(o) = &mut self.outcomes
+            && let Some(cap) = &mut o.damage_capture
+            && cap.target == pos
+        {
+            cap.hit = true;
+            cap.raw_damage = cap.raw_damage.saturating_add(amount);
+        }
     }
 }

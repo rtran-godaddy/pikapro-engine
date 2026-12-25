@@ -213,6 +213,51 @@ move in any release, so
 decode them by name: `pikapro.volatiles(row[v0:v0 + 4])`, or
 `pikapro.VOLATILE_NAMES[bit]`.
 
+## Board queries
+
+`pikapro.query_hits` and `pikapro.query_order` answer read-only questions
+about a batch of complete boards described in the `arrays()` columns
+(plus optional `extra` facts those columns do not carry), using the
+engine's own move pipeline and action queue with the GIL released and
+without advancing a battle.
+
+```python
+p, s, f = battle.arrays()
+hits = pikapro.query_hits(
+    "gen9singles", p, s, f, extra,
+    [(0, "p1a", "Hyper Voice", "p2a", False)],
+)
+# hits["status"], hits["reason"], hits["damage"] (H, 16), hits["hp_before"] (H,), hits["ko"] (H, 16)
+
+order = pikapro.query_order(
+    "gen9singles", p, s, f, extra,
+    [("p1a", ("move", "Tailwind")), ("p2a", ("move", "Dragon Claw", "p1a"))],
+)
+# order["status"], order["reason"], order["actions"][board]
+```
+
+- `extra` supplies per-board facts missing from `arrays()` (`times_attacked`,
+  `supreme_overlord`, `disguise_busted`, `protean_used`, `choice_lock`,
+  `original_types`, `added_type`, `stellar_boosted`, `substitute_hp` /
+  `substitute_hp_halves`, `unburden`, `active_move_actions`, `move_last_turn`,
+  `paradox_stat`, `slow_start`, `fury_cutter`, `rollout_hits`, `metronome_move`,
+  `metronome_count`, `stockpile_layers`, `helping_hand`, `used_moves`,
+  `ate_berry`, `hurt_this_turn`, `damaged_by`, `stats_lowered_this_turn`,
+  `counter_damage`, `mirror_coat_damage`, side `fainted_last_turn`, and field
+  `last_successful_move` / `echoed_voice`). A fact a query needs that was not
+  supplied returns `status="unsupported"` with its name in `reason`.
+- `query_hits` runs `run_move` on a scratch copy with named outcomes for all
+  16 damage rolls (`85..=100`), returning raw damage before capping at target
+  HP and per-roll KO booleans. Moves that depend on the target's declared
+  action (`Sucker Punch`, `Thunderclap`, `Upper Hand`, `Payback`) return
+  `status="needs_action"` when that action is not supplied.
+- `query_order` resolves and sorts the opening-turn actions deterministically,
+  grouping equal sort keys into one `tie_group` (never returning a random
+  tie-break as fact), reporting `quickclaw` / `quickdraw` in `chance_effects`,
+  and refusing declared Mega Evolution (`status="unsupported"`).
+- One bad board does not fail the batch; queries are deterministic for any
+  seed, board order and batch size, and leave their inputs unchanged.
+
 ## Random teams
 
 Except for the random battles' `sets` teams, Showdown's validator accepts

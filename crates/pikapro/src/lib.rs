@@ -97,6 +97,7 @@ pub mod event;
 pub mod format;
 pub mod legal;
 pub mod outcome;
+pub mod query;
 pub mod request;
 pub(crate) mod resolve;
 pub mod result;

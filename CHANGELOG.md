@@ -6,6 +6,12 @@ package has its own [changelog](crates/pikapro-py/CHANGELOG.md).
 
 ## Unreleased
 
+### Added
+
+- `pikapro::query`: read-only damage-roll (`query_hit`) and opening-turn
+  action-order (`query_order`) queries on a scratch `Board` rebuilt from
+  `arrays()` rows or a `BattleState` plus optional `BoardExtra` facts.
+
 ### Changed (breaking)
 
 - `ValidationFormat::champions_vgc_2026_reg_mc` and `champions_bss_reg_mc`

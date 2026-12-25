@@ -2299,5 +2299,6 @@ fn _pikapro(m: &Bound<'_, PyModule>) -> PyResult<()> {
     crate::rl::register(m)?;
     crate::view::register(m)?;
     crate::session::register(m)?;
+    crate::query::register(m)?;
     Ok(())
 }

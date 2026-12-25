@@ -879,6 +879,31 @@ The move slot (0-based) or the team position switched to.
 Showdown's target location of a move: `1`, `2` a foe, `-1`, `-2` the
 user's side; `None` for no target (or not a move).
 
+### `pikapro.query_hits(format, pokemon, sides, field, extra, hits)`
+
+Evaluates all 16 damage rolls (`85..=100`) for each declared hit on a batch
+of complete boards described in the `arrays()` columns (`(B, 2, 6, 52)`,
+`(B, 2, 21)`, `(B, 12)`, or single-board shapes `(2, 6, 52)`, `(2, 21)`,
+`(12,)`), using the engine's own `run_move` pipeline with the GIL released.
+
+Each entry of `hits` is `(board, user, move, target, crit[, declared_actions])`
+or a dict with those keys. Returns a dict with keys `status` (`list[str]`:
+`"ok"`, `"no_effect"`, `"stopped"`, `"needs_action"`, `"unsupported"`),
+`reason` (`list[str]`), `damage` (`(H, 16)` `int32` raw damage before capping
+at target HP), `hp_before` (`(H,)` `int32`), and `ko` (`(H, 16)` `bool`).
+
+### `pikapro.query_order(format, pokemon, sides, field, extra, actions)`
+
+Resolves and sorts the declared opening-turn actions on a batch of described
+boards with the GIL released. Equal sort keys share a `tie_group` (never
+shuffled by RNG); Quick Claw and Quick Draw are reported in `chance_effects`;
+declared Mega Evolution is refused (`status="unsupported"`).
+
+Returns a dict with keys `status` (`list[str]`), `reason` (`list[str]`), and
+`actions` (`list[list[dict]]`), where each action dict has `action_index`,
+`user`, `kind`, `order`, `priority_tenths`, `speed`, `tie_group`, and
+`chance_effects`.
+
 ### `pikapro.to_id(text)`
 
 Showdown's `toID`: the text lowercased, with everything but `a-z` and
