@@ -151,6 +151,60 @@ fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
     out
 }
 
+/// STUDY ONLY: every draw of this thread since the last `study_take`, as
+/// (file, line, bound, result), and the results to force, by
+/// (file, line, how many draws that line made before).
+pub type StudyDraw = (&'static str, u32, u32, u32);
+#[derive(Default)]
+struct Study {
+    on: bool,
+    draws: Vec<StudyDraw>,
+    force: std::collections::HashMap<(String, u32, u32), u32>,
+    seen: std::collections::HashMap<(&'static str, u32), u32>,
+    used: u32,
+}
+std::thread_local! {
+    static STUDY: std::cell::RefCell<Study> = std::cell::RefCell::default();
+}
+
+/// STUDY ONLY: start recording, with these results forced.
+pub fn study_start(force: Vec<(String, u32, u32, u32)>) {
+    STUDY.with_borrow_mut(|s| {
+        *s = Study { on: true, ..Study::default() };
+        s.force = force.into_iter().map(|(f, l, k, x)| ((f, l, k), x)).collect();
+    });
+}
+
+/// STUDY ONLY: stop, and return the draws and how many forced ones were used.
+pub fn study_take() -> (Vec<StudyDraw>, u32) {
+    STUDY.with_borrow_mut(|s| {
+        s.on = false;
+        (core::mem::take(&mut s.draws), s.used)
+    })
+}
+
+#[track_caller]
+fn study_draw(n: u32, x: u32) -> u32 {
+    let at = core::panic::Location::caller();
+    STUDY.with_borrow_mut(|s| {
+        if !s.on {
+            return x;
+        }
+        let k = s.seen.entry((at.file(), at.line())).or_default();
+        let key = (at.file().to_string(), at.line(), *k);
+        *k += 1;
+        let mut x = x;
+        if let Some(&forced) = s.force.get(&key) {
+            if forced < n {
+                x = forced;
+                s.used += 1;
+            }
+        }
+        s.draws.push((at.file(), at.line(), n, x));
+        x
+    })
+}
+
 impl BattleRng {
     /// A generator whose stream `seed` decides (its backend is the seed's
     /// kind). A battle makes its own from
@@ -229,9 +283,10 @@ impl BattleRng {
 
     /// Uniform integer in `0..n` — Showdown's `random(n)`:
     /// `floor(next * n / 2^32)`.
-    #[inline]
+    #[track_caller]
     pub fn random(&mut self, n: u32) -> u32 {
         let x = ((self.raw() as u64 * n as u64) >> 32) as u32;
+        let x = study_draw(n, x);
         self.record(n, x);
         x
     }
@@ -241,7 +296,7 @@ impl BattleRng {
     /// # Panics
     ///
     /// If `from >= to` (the range is empty).
-    #[inline]
+    #[track_caller]
     pub fn random_range(&mut self, from: u32, to: u32) -> u32 {
         assert!(from < to, "random_range: empty range {from}..{to}");
         from + self.random(to - from)
@@ -249,7 +304,7 @@ impl BattleRng {
 
     /// `true` with probability `numerator / denominator` — Showdown's
     /// `randomChance`.
-    #[inline]
+    #[track_caller]
     pub fn chance(&mut self, numerator: u32, denominator: u32) -> bool {
         self.random(denominator) < numerator
     }
@@ -259,7 +314,7 @@ impl BattleRng {
     /// # Panics
     ///
     /// If `items` is empty.
-    #[inline]
+    #[track_caller]
     pub fn sample<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.random(items.len() as u32) as usize]
     }
@@ -267,6 +322,7 @@ impl BattleRng {
     /// Shuffles `items` in place with the draws of Showdown's
     /// `shuffle(items)` (Fisher-Yates from the front, one `random(i, len)`
     /// per step).
+    #[track_caller]
     pub fn shuffle<T>(&mut self, items: &mut [T]) {
         let end = items.len() as u32;
         let mut start = 0;

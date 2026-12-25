@@ -284,6 +284,7 @@ pub(crate) fn will_move(battle: &Battle, pos: Position) -> bool {
 
 /// Showdown's `speedSort`: a selection sort that shuffles each group of tied
 /// elements with the battle RNG, drawing exactly as Showdown does.
+#[track_caller]
 pub(crate) fn speed_sort<T>(list: &mut [T], rng: &mut BattleRng, compare: impl Fn(&T, &T) -> Ordering) {
     let len = list.len();
     assert!(len <= SORT_CAPACITY, "speed_sort: {len} elements exceed {SORT_CAPACITY}");
@@ -298,6 +299,7 @@ pub(crate) fn speed_sort<T>(list: &mut [T], rng: &mut BattleRng, compare: impl F
 
 /// [`speed_sort`] of at most `N` elements.
 #[inline(always)]
+#[track_caller]
 fn speed_sort_in<T, const N: usize>(list: &mut [T], rng: &mut BattleRng, compare: impl Fn(&T, &T) -> Ordering) {
     let len = list.len();
     // Indices of the best elements left, in list order: `next[..n]`.
@@ -339,6 +341,7 @@ fn speed_sort_in<T, const N: usize>(list: &mut [T], rng: &mut BattleRng, compare
 /// and draws. Two Pokémon (singles' `eachEvent`) are sorted inline: the
 /// slower first is swapped, a tie shuffled.
 #[inline(always)]
+#[track_caller]
 pub(crate) fn speed_sort_by_speed(list: &mut [(Position, i32)], rng: &mut BattleRng) {
     match list {
         [] | [_] => {}
@@ -360,6 +363,7 @@ pub(crate) fn speed_sort_by_speed(list: &mut [(Position, i32)], rng: &mut Battle
 /// `random(2)` for a group of `m`) depend only on the group's size.
 /// Distinct speeds draw nothing.
 #[inline(always)]
+#[track_caller]
 pub(crate) fn speed_sort_by_speed_draws(list: &[(Position, i32)], rng: &mut BattleRng) {
     match list {
         [] | [_] => {}
@@ -389,6 +393,7 @@ pub(crate) fn speed_sort_by_speed_draws(list: &[(Position, i32)], rng: &mut Batt
 /// (a group of three) or six (all four). With at most one group, or two
 /// of the same size, the groups' order doesn't change the draws.
 #[inline(never)]
+#[track_caller]
 fn speed_sort_by_speed_draws_long(list: &[(Position, i32)], rng: &mut BattleRng) {
     let len = list.len();
     assert!((3..=4).contains(&len), "speed_sort_by_speed_draws: {len} Pokémon");
@@ -421,6 +426,7 @@ fn speed_sort_by_speed_draws_long(list: &[(Position, i32)], rng: &mut BattleRng)
 
 /// [`speed_sort_by_speed`] of three or four Pokémon.
 #[inline(never)]
+#[track_caller]
 fn speed_sort_by_speed_long(list: &mut [(Position, i32)], rng: &mut BattleRng) {
     let len = list.len();
     assert!(len <= 4, "speed_sort_by_speed: {len} Pokémon");
@@ -481,6 +487,7 @@ fn sort_distinct_speeds<const N: usize>(list: [&mut (Position, i32); N]) -> bool
 }
 
 /// [`speed_sort_by_speed_long`] with two equal speeds: the selection sort.
+#[track_caller]
 fn speed_sort_by_speed_ties(list: &mut [(Position, i32)], rng: &mut BattleRng) {
     let len = list.len();
     let mut sorted = 0;

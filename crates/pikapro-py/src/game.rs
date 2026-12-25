@@ -91,6 +91,8 @@ impl Game {
     pub fn new(format: Format, sheets: [TeamSheet; 2], seed: Seed, log: bool) -> Result<Game, String> {
         let space = Arc::new(ActionSpace::new(&format));
         let mut options = BattleOptions::new(seed);
+        // STUDY ONLY.
+        options.trace_rng = std::env::var_os("PIKAPRO_STUDY_TRACE").is_some();
         options.log_events = log;
         let teams = [sheets[0].team.clone(), sheets[1].team.clone()];
         let battle = Battle::new(format, teams, options).map_err(|e| format!("team: {e}"))?;

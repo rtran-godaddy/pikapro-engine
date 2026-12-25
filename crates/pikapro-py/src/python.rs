@@ -2075,6 +2075,18 @@ impl PyRandomTeams {
 /// format; gen9ou as [Gen 9] OU; the custom games and random battles as
 /// Anything Goes with Species Clause), then the engine's own rules. Empty
 /// if the team is valid. Raises `ValueError` if the text doesn't parse.
+/// STUDY ONLY.
+#[pyfunction]
+fn _study_start(force: Vec<(String, u32, u32, u32)>) {
+    pikapro::rng::study_start(force)
+}
+
+/// STUDY ONLY.
+#[pyfunction]
+fn _study_take() -> (Vec<(&'static str, u32, u32, u32)>, u32) {
+    pikapro::rng::study_take()
+}
+
 #[pyfunction]
 fn validate(team: &str, format: &str) -> PyResult<Vec<String>> {
     let format = match pikapro::Regulation::from_showdown_id(format) {
@@ -2238,6 +2250,8 @@ fn _pikapro(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyBattlePool>()?;
     m.add_class::<PyRandomTeams>()?;
     m.add_function(wrap_pyfunction!(validate, m)?)?;
+    m.add_function(wrap_pyfunction!(_study_start, m)?)?;
+    m.add_function(wrap_pyfunction!(_study_take, m)?)?;
     m.add_function(wrap_pyfunction!(_named_teams, m)?)?;
     m.add_function(wrap_pyfunction!(formats, m)?)?;
     m.add_function(wrap_pyfunction!(regulations, m)?)?;
