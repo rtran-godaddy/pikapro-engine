@@ -435,14 +435,14 @@ dependencies = [
 
 [[package]]
 name = "pikapro"
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 dependencies = [
  "pikapro-data",
 ]
 
 [[package]]
 name = "pikapro-bench"
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 dependencies = [
  "criterion",
  "pikapro",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "pikapro-cli"
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 dependencies = [
  "pikapro",
  "pikapro-protocol",
@@ -463,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "pikapro-conformance"
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 dependencies = [
  "pikapro",
  "pikapro-data",
@@ -476,11 +476,11 @@ dependencies = [
 
 [[package]]
 name = "pikapro-data"
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 
 [[package]]
 name = "pikapro-protocol"
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 dependencies = [
  "pikapro",
  "pikapro-data",
@@ -488,7 +488,7 @@ dependencies = [
 
 [[package]]
 name = "pikapro-py"
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 dependencies = [
  "numpy",
  "pikapro",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "pikapro-rl"
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 dependencies = [
  "pikapro",
  "pikapro-data",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "pikapro-server"
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 dependencies = [
  "pikapro",
  "pikapro-conformance",
@@ -527,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "pikapro-showdown-server"
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 dependencies = [
  "futures-util",
  "pikapro",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "pikapro-teams"
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 dependencies = [
  "pikapro",
  "pikapro-data",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "pikapro-validate"
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 dependencies = [
  "pikapro",
  "pikapro-data",
@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "pikapro-view"
-version = "0.3.0"
+version = "0.3.0+outcomes.1"
 dependencies = [
  "pikapro",
  "pikapro-data",

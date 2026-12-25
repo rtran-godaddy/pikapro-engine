@@ -4,7 +4,7 @@ Changes to the Rust crates. Before 1.0, a minor version may break the
 API, and breaking changes are listed under "Changed (breaking)". The Python
 package has its own [changelog](crates/pikapro-py/CHANGELOG.md).
 
-## Unreleased
+## 0.3.0+outcomes.1 (2026-12-24)
 
 ### Added
 

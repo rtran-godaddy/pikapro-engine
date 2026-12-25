@@ -5,7 +5,7 @@ break the API, and breaking changes are listed under "Changed (breaking)",
 with what to do. The Rust
 crates have their own [changelog](../../CHANGELOG.md).
 
-## Unreleased
+## 0.3.0+outcomes.1 (2026-12-24)
 
 ### Added
 
