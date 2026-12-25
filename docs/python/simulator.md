@@ -248,9 +248,22 @@ order = pikapro.query_order(
   supplied returns `status="unsupported"` with its name in `reason`.
 - `query_hits` runs `run_move` on a scratch copy with named outcomes for all
   16 damage rolls (`85..=100`), returning raw damage before capping at target
-  HP and per-roll KO booleans. Moves that depend on the target's declared
-  action (`Sucker Punch`, `Thunderclap`, `Upper Hand`, `Payback`) return
-  `status="needs_action"` when that action is not supplied.
+  HP and per-roll KO booleans.
+- The board is the start of a turn, and declared actions are never played:
+  the engine's sort only says which of them are still to come when the
+  queried move runs. The rolls are for the board as given, so earlier damage,
+  boosts, weather and the like belong in the board.
+  - `status="needs_action"`: an action the result depends on was not declared.
+    The target's for `Sucker Punch`, `Thunderclap`, `Upper Hand`, `Payback`,
+    `Bolt Beak` and `Fishious Rend`; every other active Pokémon's for Analytic
+    and `Round`; the ally's for a Pledge move.
+  - `status="unsupported"`: a declared switch (`switch`) or Terastallization
+    (`terastallize`); a tie in order with a Pokémon whose turn matters
+    (`speed_tie`); Quick Claw or Quick Draw that could change that order
+    (`order_chance`); two different Pledge moves (`pledge_combo`); or an
+    earlier action that would change this hit (`earlier_action`: a protecting,
+    redirecting or ally-boosting move, and damage before moves such as
+    `Avalanche`, `Assurance`, `Counter`, `Rage Fist` or `Focus Punch`).
 - `query_order` resolves and sorts the opening-turn actions deterministically,
   grouping equal sort keys into one `tie_group` (never returning a random
   tie-break as fact), reporting `quickclaw` / `quickdraw` in `chance_effects`,

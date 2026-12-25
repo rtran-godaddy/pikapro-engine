@@ -121,7 +121,7 @@ pub(crate) fn resolve(battle: &mut Battle, requests: [Request; 2], choices: [Opt
 
 /// The choices become queued actions, sorted ahead of what is left of the
 /// queue (`commitChoices` between `updateSpeed` and `turnLoop`).
-fn add_choices(battle: &mut Battle, requests: [Request; 2], choices: [Option<Choice>; 2]) {
+pub(crate) fn add_choices(battle: &mut Battle, requests: [Request; 2], choices: [Option<Choice>; 2]) {
     // What is left of the queue (after a mid-turn switch request), set
     // aside; usually nothing, which needs no copy of the whole queue.
     let old = if battle.queue.is_empty() {

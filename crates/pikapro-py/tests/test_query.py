@@ -729,141 +729,271 @@ def test_bad_board_does_not_fail_batch_and_invariance():
 # Round-trip tests: >= 1,000 supported hits and >= 1,000 turns of order.
 
 
+def slot_of(pos) -> str:
+    return f"p{1 if pos.side == 'P1' else 2}{'ab'[pos.slot]}"
+
+
+def fork_hit(battle, choices, user: str, target: str, crit: bool, roll: int) -> int:
+    """Plays the turn on a fork with named outcomes and returns the target's HP
+    after the user's move (the user must move first)."""
+    fork = battle.fork(
+        seed=1,
+        outcomes=[
+            {"kind": "hit", "user": user, "value": True},
+            {"kind": "crit", "user": user, "target": target, "value": crit},
+            {"kind": "damage", "user": user, "target": target, "value": roll},
+            {"kind": "effect", "value": False},
+        ],
+    )
+    st = battle.state()
+    hp = int(st.sides[int(target[1]) - 1].team["ab".index(target[2])].hp)
+    start = fork.event_count
+    fork.submit(0, choices[0])
+    fork.submit(1, choices[1])
+    moved = False
+    for ev in fork.events(start=start):
+        if isinstance(ev, str):
+            continue
+        if ev._variant == "Move" and ev["from"] is None:
+            if moved:
+                break
+            moved = slot_of(ev.user.pos) == user
+        elif moved and ev._variant == "Damage" and slot_of(ev.target.pos) == target and ev.source == "Move":
+            hp = int(ev.hp)
+    return hp
+
+
+def assert_matches_fork(battle, choices, user, target, crit, result, row) -> None:
+    hp_before = int(result["hp_before"][row])
+    for i in range(16):
+        raw, ko = int(result["damage"][row, i]), bool(result["ko"][row, i])
+        hp = fork_hit(battle, choices, user, target, crit, 85 + i)
+        context = f"turn={battle.turn} {user}->{target} crit={crit} roll={85 + i} raw={raw} hp={hp_before}->{hp}"
+        assert ko == (hp == 0), context
+        # Focus Sash and Sturdy leave 1 HP from a hit that would faint.
+        assert hp_before - hp == min(raw, hp_before) or (hp == 1 and raw >= hp_before), context
+
+
+def plain_choice(battle, side: int, rng):
+    """A random choice of moves only, without a gimmick."""
+    choices = [
+        c
+        for c in battle.legal_choices(side)
+        if c.kind == "actions" and all(a.kind in ("move", "pass") and a.gimmick is None for a in c.actions)
+    ]
+    return choices[rng.integers(len(choices))] if choices else None
+
+
 def test_round_trip_damage_rolls_1000_hits():
     """Rebuilds midgame boards from `arrays()` + `extra` and matches all 16
     rolls (crit and non-crit) against named outcomes on a fork of the live
-    battle for at least 1,000 supported hits."""
-    gen = pikapro.RandomTeams("gen9singles", "sets")
-    move_names = pikapro.names("moves")
-    checked_hits = 0
-    seed = 100
+    battle for at least 1,000 supported hits, in singles and doubles."""
+    checked = {}
+    for fmt, wanted in (("gen9singles", 700), ("gen9vgc", 350)):
+        gen = pikapro.RandomTeams(fmt, "sets")
+        rng = np.random.default_rng(7)
+        count, seed = 0, 100
+        while count < wanted:
+            seed += 1
+            assert seed < 2000, f"{fmt}: only {count} hits"
+            battle = pikapro.Battle(fmt, list(gen.pair(seed)), seed=seed)
+            policy = pikapro.RandomPolicy(seed ^ 0x5EED)
+            for _step in range(18):
+                if battle.over or count >= wanted:
+                    break
+                if battle.request_kind(0) == "move" and battle.request_kind(1) == "move":
+                    count += round_trip_hits(battle, rng)
+                for side in (0, 1):
+                    c = policy.choose(battle, side)
+                    if c is not None:
+                        battle.submit(side, c)
+        checked[fmt] = count
+    assert sum(checked.values()) >= 1000, checked
 
-    while checked_hits < 1050:
-        seed += 1
-        t1, t2 = gen.pair(seed)
-        battle = pikapro.Battle("gen9singles", [t1, t2], seed=seed)
-        policy = pikapro.RandomPolicy(seed ^ 0x5EED)
 
-        for _step in range(18):
-            if battle.over:
-                break
-            if battle.request_kind(0) == "move" and battle.request_kind(1) == "move":
-                p, s, f = battle.arrays()
-                ex = extra_from_battle(battle)
-                st = battle.state()
-                m1 = st.sides[0].team[0]
-                m2 = st.sides[1].team[0]
-                # Find a move on p1a and a move on p2a to test whoever acts first.
-                c0 = battle.legal_choices(0)
-                c1 = battle.legal_choices(1)
-                mv0 = next((c for c in c0 if c.kind == "actions" and c.actions[0].kind == "move" and c.actions[0].gimmick is None), None)
-                mv1 = next((c for c in c1 if c.kind == "actions" and c.actions[0].kind == "move" and c.actions[0].gimmick is None), None)
-                if mv0 is not None and mv1 is not None:
-                    ord_r = pikapro.query_order(
-                        "gen9singles",
-                        p,
-                        s,
-                        f,
-                        ex,
-                        [("p1a", mv0.actions[0]), ("p2a", mv1.actions[0])],
-                    )
-                    if ord_r["status"] == ["ok"] and len(ord_r["actions"][0]) == 2:
-                        first_act, second_act = ord_r["actions"][0]
-                        # Pick the strictly faster attacker so it moves first on the fork
-                        # without the opponent altering board state beforehand.
-                        if first_act["tie_group"] < second_act["tie_group"] and first_act["kind"] == "move":
-                            user_slot = first_act["user"]
-                            target_slot = "p2a" if user_slot == "p1a" else "p1a"
-                            u_side = 0 if user_slot == "p1a" else 1
-                            t_side = 1 - u_side
-                            u_choice = mv0 if u_side == 0 else mv1
-                            t_choice = mv1 if u_side == 0 else mv0
-                            u_mon = m1 if u_side == 0 else m2
-                            t_mon = m2 if u_side == 0 else m1
-                            u_vols = set(
-                                pikapro.volatiles([int(p[u_side, 0, COL[f"volatiles{k}"]]) for k in range(4)])
-                            )
-                            if u_vols & {"locked_move", "two_turn_move", "encore", "must_recharge", "uproar", "rollout"}:
-                                continue
-                            slot_idx = u_choice.actions[0].index
-                            if slot_idx is not None and slot_idx < len(u_mon.moves):
-                                move_name = u_mon.moves[slot_idx].id
-                                # Query both non-crit and crit!
-                                decl = [(target_slot, t_choice.actions[0])]
-                                q = pikapro.query_hits(
-                                    "gen9singles",
-                                    p,
-                                    s,
-                                    f,
-                                    ex,
-                                    [
-                                        (0, user_slot, move_name, target_slot, False, decl),
-                                        (0, user_slot, move_name, target_slot, True, decl),
-                                    ],
-                                )
-                                # Skip target behind substitute or with Disguise/Focus Sash/Sturdy/Endure
-                                # only for the HP-diff cap comparison; still verify KO!
-                                sub_up = t_mon.volatile_counters.substitute_hp_halves > 0
-                                hp_before = int(t_mon.hp)
-                                for crit_idx, crit in enumerate((False, True)):
-                                    if q["status"][crit_idx] != "ok":
-                                        continue
-                                    # Check all 16 rolls on a fork of the original battle!
-                                    q_dmg = q["damage"][crit_idx]
-                                    q_ko = q["ko"][crit_idx]
-                                    for roll_idx in range(16):
-                                        roll = 85 + roll_idx
-                                        outcomes = [
-                                            {"kind": "hit", "user": user_slot, "value": True},
-                                            {"kind": "crit", "user": user_slot, "target": target_slot, "value": crit},
-                                            {"kind": "damage", "user": user_slot, "target": target_slot, "value": roll},
-                                            {"kind": "effect", "value": False},
-                                        ]
-                                        fork = battle.fork(seed=1, outcomes=outcomes)
-                                        ev_start = fork.event_count
-                                        fork.submit(0, mv0)
-                                        fork.submit(1, mv1)
-                                        # Read HP right after user's move (before target's move).
-                                        evs = fork.events(start=ev_start)
-                                        hp_after = hp_before
-                                        saw_target_move = False
-                                        for ev in evs:
-                                            if isinstance(ev, str):
-                                                continue
-                                            if ev._variant == "Move" and ev.user.pos.side == ("P1" if t_side == 0 else "P2"):
-                                                saw_target_move = True
-                                                break
-                                            if ev._variant == "Damage" and ev.target.pos.side == ("P1" if t_side == 0 else "P2"):
-                                                if ev.source == "Move":
-                                                    hp_after = int(ev.hp)
-                                        assert not saw_target_move or hp_after <= hp_before
-                                        if not sub_up:
-                                            dealt = hp_before - hp_after
-                                            expected_dealt = min(int(q_dmg[roll_idx]), hp_before)
-                                            # Allow Focus Sash / Sturdy / Endure / False Swipe (leaves 1 HP)
-                                            # which query_hits also models via spread_damage!
-                                            assert dealt == expected_dealt, (
-                                                f"seed={seed} turn={battle.turn} move={move_name} crit={crit} "
-                                                f"roll={roll}: fork dealt {dealt} != query {expected_dealt} "
-                                                f"(raw={q_dmg[roll_idx]}, hp_before={hp_before})"
-                                            )
-                                            assert bool(q_ko[roll_idx]) == (hp_after == 0)
-                                    checked_hits += 1
-                                    if checked_hits >= 1050:
-                                        break
-            if checked_hits >= 1050:
-                break
-            for side in (0, 1):
-                c = policy.choose(battle, side)
-                if c is not None:
-                    battle.submit(side, c)
+def round_trip_hits(battle, rng) -> int:
+    """Queries the first mover of a random turn; returns the supported hits matched."""
+    choices = [plain_choice(battle, 0, rng), plain_choice(battle, 1, rng)]
+    if None in choices:
+        return 0
+    p, s, f = battle.arrays()
+    ex = extra_from_battle(battle)
+    for side in (0, 1):
+        for slot in range(2):
+            vols = set(pikapro.volatiles([int(p[side, slot, COL[f"volatiles{k}"]]) for k in range(4)]))
+            if vols & {"locked_move", "two_turn_move", "encore", "must_recharge", "uproar", "rollout"}:
+                return 0
+    st = battle.state()
+    actions = [
+        (f"p{side + 1}{'ab'[slot]}", a)
+        for side in (0, 1)
+        for slot, a in enumerate(choices[side].actions)
+        if a.kind == "move"
+    ]
+    order = pikapro.query_order(battle.format, p, s, f, ex, actions)
+    if order["status"] != ["ok"]:
+        return 0
+    moves = [e for e in order["actions"][0] if e["kind"] == "move"]
+    if not moves or any(e["tie_group"] == moves[0]["tie_group"] for e in moves[1:]):
+        return 0
+    if any(e["kind"] != "move" for e in order["actions"][0]):
+        return 0
+    user = moves[0]["user"]
+    action = dict(actions)[user]
+    side, slot = int(user[1]) - 1, "ab".index(user[2])
+    mon = st.sides[side].team[slot]
+    if action.index >= len(mon.moves):
+        return 0
+    move = mon.moves[action.index].id
+    foes = "p2" if side == 0 else "p1"
+    if action.target is None:
+        living = [i for i, m in enumerate(st.sides[1 - side].team[: 2 if "vgc" in battle.format else 1]) if m.hp > 0]
+        if not living:
+            return 0
+        target = foes + "ab"[living[0]]
+    elif action.target > 0:
+        target = foes + "ab"[action.target - 1]
+    else:
+        target = f"p{side + 1}" + "ab"[-action.target - 1]
+    t_mon = st.sides[int(target[1]) - 1].team["ab".index(target[2])]
+    if t_mon.hp == 0 or target == user or t_mon.volatile_counters.substitute_hp_halves > 0:
+        return 0
+    others = [(u, a) for u, a in actions if u != user]
+    result = pikapro.query_hits(
+        battle.format, p, s, f, ex, [(0, user, move, target, crit, others) for crit in (False, True)]
+    )
+    count = 0
+    for row, crit in enumerate((False, True)):
+        status = result["status"][row]
+        if status == "ok":
+            assert_matches_fork(battle, choices, user, target, crit, result, row)
+            count += 1
+        elif status in ("no_effect", "stopped"):
+            assert fork_hit(battle, choices, user, target, crit, 100) == int(result["hp_before"][row]), (
+                f"{move}: {status} {result['reason'][row]}"
+            )
+    return count
 
-    assert checked_hits >= 1000, f"only checked {checked_hits} hits"
+
+def solo(species: str, ability: str, *moves: str) -> str:
+    return f"{species}\nAbility: {ability}\nLevel: 50\n" + "".join(f"- {m}\n" for m in moves)
+
+
+def first_turn(user_set: str, target_set: str, fmt: str = "gen9singles"):
+    """A one-on-one battle after one Splash turn, with its board."""
+    battle = make_battle(fmt, user_set, target_set)
+    for side in (0, 1):
+        battle.submit(side, "move splash")
+    return battle, battle.arrays(), extra_from_battle(battle)
+
+
+def check_against_fork(battle, board, ex, move: str, reply: str, status: str = "ok"):
+    """Queries p1a's `move` with p2a declaring `reply`, and compares with the fork."""
+    result = pikapro.query_hits(
+        battle.format, *board, ex, [(0, "p1a", move, "p2a", False, [("p2a", ("move", reply, "p1a"))])]
+    )
+    assert result["status"] == [status], result["reason"]
+    choices = (f"move {pikapro.to_id(move)}", f"move {pikapro.to_id(reply)}")
+    if status == "ok":
+        assert_matches_fork(battle, choices, "p1a", "p2a", False, result, 0)
+    return result
+
+
+def test_sucker_punch_into_a_faster_action():
+    battle, board, ex = first_turn(
+        solo("Honchkrow", "Insomnia", "Sucker Punch", "Splash"),
+        solo("Blissey", "Serene Grace", "Extreme Speed", "Tackle", "Splash"),
+    )
+    early = check_against_fork(battle, board, ex, "Sucker Punch", "Extreme Speed", "stopped")
+    assert early["reason"] == ["sucker_punch"]
+    check_against_fork(battle, board, ex, "Sucker Punch", "Tackle")
+
+
+def test_payback_doubles_only_after_the_target_moved():
+    battle, board, ex = first_turn(
+        solo("Snorlax", "Thick Fat", "Payback", "Splash"),
+        solo("Dragapult", "Infiltrator", "Tackle", "Splash"),
+    )
+    after = check_against_fork(battle, board, ex, "Payback", "Tackle")
+
+    battle, board, ex = first_turn(
+        solo("Dragapult", "Infiltrator", "Payback", "Splash"),
+        solo("Snorlax", "Thick Fat", "Tackle", "Splash"),
+    )
+    before = check_against_fork(battle, board, ex, "Payback", "Tackle")
+    assert after["damage"][0, 0] > 0 and before["damage"][0, 0] > 0
+
+
+def test_analytic_follows_the_order():
+    battle, board, ex = first_turn(
+        solo("Magnezone", "Analytic", "Thunderbolt", "Splash"),
+        solo("Blissey", "Serene Grace", "Quick Attack", "Splash"),
+    )
+    need = pikapro.query_hits(battle.format, *board, ex, [(0, "p1a", "Thunderbolt", "p2a", False)])
+    assert need["status"] == ["needs_action"] and need["reason"] == ["analytic"]
+    boosted = check_against_fork(battle, board, ex, "Thunderbolt", "Quick Attack")
+    # Blissey is the slower of the two, so only Quick Attack gets ahead of Magnezone.
+    plain = check_against_fork(battle, board, ex, "Thunderbolt", "Splash")
+    assert np.all(boosted["damage"] >= plain["damage"])
+
+
+def test_round_is_boosted_after_an_allys_round():
+    fast = solo("Jolteon", "Volt Absorb", "Round", "Splash")
+    slow = solo("Sylveon", "Cute Charm", "Round", "Splash")
+    wall = solo("Blissey", "Serene Grace", "Splash")
+    battle = make_battle("gen9doubles", slow + "\n" + fast, wall + "\n" + wall)
+    for side in (0, 1):
+        battle.submit(side, "move splash, move splash")
+    board, ex = battle.arrays(), extra_from_battle(battle)
+    foes = [("p2a", ("move", "Splash")), ("p2b", ("move", "Splash"))]
+    missing = pikapro.query_hits(battle.format, *board, ex, [(0, "p1a", "Round", "p2a", False)])
+    assert missing["status"] == ["needs_action"] and missing["reason"] == ["round"]
+    result = pikapro.query_hits(
+        battle.format, *board, ex, [(0, "p1a", "Round", "p2a", False, [("p1b", ("move", "Round", "p2b")), *foes])]
+    )
+    assert result["status"] == ["ok"], result["reason"]
+    alone = pikapro.query_hits(
+        battle.format, *board, ex, [(0, "p1a", "Round", "p2a", False, [("p1b", ("move", "Splash")), *foes])]
+    )
+    assert result["damage"][0, 0] > alone["damage"][0, 0]
+    # The ally moves first and Round goes to the other foe, so its draws don't matter.
+    fork = battle.fork(
+        seed=1,
+        outcomes=[
+            {"kind": "crit", "user": "p1a", "target": "p2a", "value": False},
+            {"kind": "damage", "user": "p1a", "target": "p2a", "value": 85},
+        ],
+    )
+    before = int(battle.state().sides[1].team[0].hp)
+    fork.submit(0, "move round 1, move round 2")
+    fork.submit(1, "move splash, move splash")
+    assert before - int(fork.state().sides[1].team[0].hp) == int(result["damage"][0, 0])
+
+
+def test_declared_actions_that_cannot_be_judged_are_refused():
+    def reason(user_set, target_set, move, reply, fmt="gen9singles"):
+        battle, board, ex = first_turn(user_set, target_set, fmt)
+        out = pikapro.query_hits(fmt, *board, ex, [(0, "p1a", move, "p2a", False, [("p2a", reply)])])
+        assert out["status"] == ["unsupported"], (out["status"], out["reason"])
+        assert np.all(out["damage"] == 0)
+        return out["reason"][0]
+
+    snorlax = solo("Snorlax", "Thick Fat", "Payback", "Tackle", "Avalanche", "Splash")
+    blissey = solo("Blissey", "Serene Grace", "Protect", "Tackle", "Splash")
+    assert reason(snorlax, snorlax, "Payback", ("move", "Tackle", "p1a")) == "speed_tie"
+    assert reason(snorlax, blissey, "Tackle", ("move", "Protect")) == "earlier_action"
+    assert reason(snorlax, blissey, "Avalanche", ("move", "Tackle", "p1a")) == "earlier_action"
+    assert reason(snorlax, blissey, "Tackle", ("move", "Splash", None, "terastallize")) == "terastallize"
+    assert reason(snorlax, blissey, "Tackle", ("switch", 1)) == "switch"
+    claw = solo("Blissey", "Serene Grace", "Tackle", "Splash").replace("Blissey", "Blissey @ Quick Claw")
+    fast = solo("Dragapult", "Infiltrator", "Payback", "Splash")
+    assert reason(fast, claw, "Payback", ("move", "Tackle", "p1a")) == "order_chance"
 
 
 def test_round_trip_order_1000_turns():
-    """Rebuilds midgame boards from `arrays()` + `extra` and matches order keys
-    and tie groups against the engine's own sort for at least 1,000 turns."""
+    """Rebuilds midgame boards from `arrays()` + `extra` and matches the order
+    the engine then plays for at least 1,000 turns. The keys and tie groups are
+    compared with the engine's sorted queue in `pikapro::query`'s unit tests."""
     gen = pikapro.RandomTeams("gen9vgc", "sets")
     checked_turns = 0
     seed = 5000

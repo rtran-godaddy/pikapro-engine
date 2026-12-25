@@ -677,8 +677,17 @@ fn query_hits<'py>(
                         ko: [false; 16],
                     };
                 };
-                let declared_actions: Vec<DeclaredAction> =
-                    h.actions.iter().filter_map(|&a| resolve_parsed_action(a, board)).collect();
+                let Some(declared_actions) =
+                    h.actions.iter().map(|&a| resolve_parsed_action(a, board)).collect::<Option<Vec<_>>>()
+                else {
+                    return HitResult {
+                        status: QueryStatus::Unsupported,
+                        reason: "invalid_action",
+                        damage: [0; 16],
+                        hp_before: 0,
+                        ko: [false; 16],
+                    };
+                };
                 let q = HitQuery { user: h.user, move_id: h.move_id, target: h.target, crit: h.crit, declared_actions };
                 query_hit(board, &q)
             })

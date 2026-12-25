@@ -7,7 +7,7 @@
 //! (`resolve::queue::resolve_action`) without advancing a live battle.
 
 use pikapro_data::gen9::{abilities as a, moves as ids, species as s};
-use pikapro_data::{AbilityId, ItemId, MoveCategory, MoveId, SpeciesId, Stats, Type, TypeSet};
+use pikapro_data::{AbilityId, ItemId, MoveCategory, MoveId, MoveTarget, SpeciesId, Stats, Type, TypeSet};
 
 use crate::battle::Battle;
 use crate::event::{BattleEvent, CantReason, EffectName, EventLog};
@@ -42,8 +42,8 @@ pub enum QueryStatus {
     /// The move was stopped before dealing damage (Psychic Terrain, Protect,
     /// Fake Out after turn 1, sleep/freeze, Sucker Punch target not attacking, etc.).
     Stopped,
-    /// The move depends on the target's declared action (Sucker Punch,
-    /// Thunderclap, Upper Hand, Payback), which was not provided.
+    /// The move or ability depends on a declared action (Sucker Punch,
+    /// Payback, Analytic, ...) that was not provided.
     NeedsAction,
     /// The board is invalid, the move is unsupported, or a required fact was
     /// missing from `extra`.
@@ -841,16 +841,54 @@ fn check_hit_facts(board: &Board, hit: &HitQuery) -> Result<(), (QueryStatus, &'
         return Err((QueryStatus::Unsupported, "random_move"));
     }
 
-    // Moves that require the target's declared action.
+    // The board is the start of a turn: declared actions are never played.
+    // Ones that would change the board first are refused.
+    for decl in &hit.declared_actions {
+        match decl.kind {
+            DeclaredActionKind::Switch { .. } => return Err((QueryStatus::Unsupported, "switch")),
+            DeclaredActionKind::Move { gimmick: Some(Gimmick::Terastallize), .. } => {
+                return Err((QueryStatus::Unsupported, "terastallize"));
+            }
+            _ => {}
+        }
+    }
+
+    // Moves and abilities that need to know what others do this turn.
+    let declared = |pos: Position| hit.declared_actions.iter().find(|a| a.user == pos);
     if let Some(need) = match hit.move_id {
         ids::SUCKER_PUNCH => Some("sucker_punch"),
         ids::THUNDERCLAP => Some("thunderclap"),
         ids::UPPER_HAND => Some("upper_hand"),
         ids::PAYBACK => Some("payback"),
+        ids::BOLT_BEAK => Some("bolt_beak"),
+        ids::FISHIOUS_REND => Some("fishious_rend"),
         _ => None,
-    } && !hit.declared_actions.iter().any(|a| a.user == hit.target)
+    } && declared(hit.target).is_none()
     {
         return Err((QueryStatus::NeedsAction, need));
+    }
+    let others = || {
+        SideId::BOTH
+            .into_iter()
+            .flat_map(|side| (0..battle.format.active_per_side() as u8).map(move |slot| Position::new(side, slot)))
+            .filter(|&p| p != hit.user && battle.state.at(p).is_some_and(|m| !m.is_fainted()))
+    };
+    if analytic(battle, hit.user) && others().any(|p| declared(p).is_none()) {
+        return Err((QueryStatus::NeedsAction, "analytic"));
+    }
+    if hit.move_id == ids::ROUND && others().any(|p| declared(p).is_none()) {
+        return Err((QueryStatus::NeedsAction, "round"));
+    }
+    if is_pledge(hit.move_id) {
+        for ally in others().filter(|p| p.side == hit.user.side) {
+            match declared(ally).map(|a| a.kind) {
+                None => return Err((QueryStatus::NeedsAction, "pledge")),
+                Some(DeclaredActionKind::Move { move_id, .. }) if is_pledge(move_id) && move_id != hit.move_id => {
+                    return Err((QueryStatus::Unsupported, "pledge_combo"));
+                }
+                _ => {}
+            }
+        }
     }
 
     let u_extra = &board.extra.pokemon[hit.user.side.index()][hit.user.slot as usize];
@@ -1024,7 +1062,151 @@ fn to_queue_action(battle: &Battle, decl: &DeclaredAction) -> Result<Option<Acti
     }
 }
 
+fn is_pledge(move_id: MoveId) -> bool {
+    matches!(move_id, ids::FIRE_PLEDGE | ids::GRASS_PLEDGE | ids::WATER_PLEDGE)
+}
+
+fn analytic(battle: &Battle, user: Position) -> bool {
+    battle.state.at(user).is_some_and(|m| m.ability == a::ANALYTIC)
+        && !resolve::abilities::ignoring_ability(battle, user)
+}
+
+/// The queue actions of one declared action, and its chance effects.
+type ResolvedDeclared = (StackVec<Action, 4>, Vec<&'static str>);
+
+/// Resolves one declared action on `battle` with Quick Claw and Quick Draw
+/// held off, returning the queue actions and which of the two could have
+/// come up. `None` for a pass.
+fn resolve_declared(battle: &mut Battle, decl: &DeclaredAction) -> Result<Option<ResolvedDeclared>, &'static str> {
+    let Some(action) = to_queue_action(battle, decl)? else { return Ok(None) };
+    let turn = battle.turn();
+    battle.set_outcomes(
+        ["quickclaw", "quickdraw"]
+            .map(|effect| OutcomeName {
+                kind: OutcomeKind::Effect,
+                user: Some(decl.user),
+                target: None,
+                move_id: None,
+                effect: Some(effect.into()),
+                hit: None,
+                nth: None,
+                turn,
+                value: OutcomeValue::Happens(false),
+            })
+            .to_vec(),
+    );
+    let resolved = resolve::queue::resolve_action(battle, action, false);
+    let report = battle.outcome_report();
+    let chances = ["quickclaw", "quickdraw"]
+        .into_iter()
+        .filter(|&c| report.iter().any(|r| r.came_up > 0 && r.name.effect.as_deref() == Some(c)))
+        .collect();
+    Ok(Some((resolved, chances)))
+}
+
+/// Whether `other`'s move, run before the queried one, would change its
+/// result in a way the described board cannot show.
+fn changes_hit(board: &Board, hit: &HitQuery, user_priority: i8, other: Position, move_id: MoveId) -> bool {
+    let battle = &board.battle;
+    let dex = battle.format.dex;
+    let u_extra = &board.extra.pokemon[hit.user.side.index()][hit.user.slot as usize];
+    let t_extra = &board.extra.pokemon[hit.target.side.index()][hit.target.slot as usize];
+    let damaging = dex.move_(move_id).category != MoveCategory::Status;
+    let target_side = other.side == hit.target.side;
+    let guarded = match move_id {
+        ids::PROTECT
+        | ids::DETECT
+        | ids::ENDURE
+        | ids::SPIKY_SHIELD
+        | ids::KINGS_SHIELD
+        | ids::BANEFUL_BUNKER
+        | ids::SILK_TRAP
+        | ids::BURNING_BULWARK
+        | ids::OBSTRUCT => other == hit.target,
+        ids::WIDE_GUARD => {
+            target_side
+                && matches!(dex.move_(hit.move_id).target, MoveTarget::AllAdjacent | MoveTarget::AllAdjacentFoes)
+        }
+        ids::QUICK_GUARD => target_side && user_priority > 0,
+        ids::FOLLOW_ME | ids::RAGE_POWDER | ids::ALLY_SWITCH => target_side,
+        ids::HELPING_HAND => other.side == hit.user.side,
+        _ => false,
+    };
+    guarded
+        || match hit.move_id {
+            ids::AVALANCHE | ids::REVENGE => {
+                let bit =
+                    battle.state.at(hit.target).map_or(0, |m| 1u16 << (6 * hit.target.side.index() + m.id as usize));
+                damaging && other == hit.target && u_extra.damaged_by.is_some_and(|d| d & bit == 0)
+            }
+            ids::ASSURANCE => damaging && t_extra.hurt_this_turn != Some(true),
+            ids::LASH_OUT => u_extra.stats_lowered_this_turn != Some(true),
+            ids::COUNTER | ids::MIRROR_COAT | ids::RAGE_FIST | ids::FOCUS_PUNCH | ids::SHELL_TRAP => damaging,
+            ids::FUSION_BOLT => move_id == ids::FUSION_FLARE,
+            ids::FUSION_FLARE => move_id == ids::FUSION_BOLT,
+            _ => false,
+        }
+}
+
+/// Orders the declared actions against the queried move as the engine's sort
+/// does, queueing those that run after it. Returns whether an earlier Round
+/// boosts it.
+fn queue_declared(
+    board: &Board,
+    hit: &HitQuery,
+    battle: &mut Battle,
+    user_action: &Action,
+    user_chances: &[&'static str],
+) -> Result<bool, &'static str> {
+    let user_priority = user_action.priority;
+    let bumped = |action: &Action| Action { fractional_priority: 1, ..*action };
+    let mut after_round = false;
+    for decl in &hit.declared_actions {
+        if decl.user == hit.user {
+            continue;
+        }
+        let Some((resolved, chances)) = resolve_declared(battle, decl)? else { continue };
+        let action = *resolved.last().expect("an action resolves to itself");
+        let ActionKind::Move { move_id, .. } = action.kind else { continue };
+        let reads_order = match hit.move_id {
+            ids::SUCKER_PUNCH
+            | ids::THUNDERCLAP
+            | ids::UPPER_HAND
+            | ids::PAYBACK
+            | ids::BOLT_BEAK
+            | ids::FISHIOUS_REND => decl.user == hit.target,
+            ids::ROUND => move_id == ids::ROUND,
+            _ => false,
+        } || analytic(&board.battle, hit.user);
+        let changes = changes_hit(board, hit, user_priority, decl.user, move_id);
+        let order = action.sort_key().cmp(&user_action.sort_key());
+        if reads_order || changes {
+            check_speed_facts(&board.battle, &board.extra, hit.user)?;
+            check_speed_facts(&board.battle, &board.extra, decl.user)?;
+            if order.is_eq() {
+                return Err("speed_tie");
+            }
+            if (!chances.is_empty() && bumped(&action).sort_key().cmp(&user_action.sort_key()) != order)
+                || (!user_chances.is_empty() && action.sort_key().cmp(&bumped(user_action).sort_key()) != order)
+            {
+                return Err("order_chance");
+            }
+        }
+        if order.is_gt() {
+            battle.queue.push(action);
+        } else if changes {
+            return Err("earlier_action");
+        } else if move_id == ids::ROUND {
+            after_round = true;
+        }
+    }
+    Ok(after_round && hit.move_id == ids::ROUND)
+}
+
 /// Evaluates all 16 damage rolls (`85..=100`) for one declared move on `board`.
+///
+/// The board is the start of a turn. Declared actions are ordered with the
+/// engine's sort to say who has yet to move; none of them is played.
 pub fn query_hit(board: &Board, hit: &HitQuery) -> HitResult {
     let hp_before = board.battle.state.at(hit.target).map_or(0, |m| m.hp);
     if let Err((status, reason)) = check_hit_facts(board, hit) {
@@ -1048,59 +1230,20 @@ pub fn query_hit(board: &Board, hit: &HitQuery) -> HitResult {
         }
     }
 
-    // Suppress random fractional-priority procs while resolving declared actions.
-    let turn = base.turn();
-    base.set_outcomes(vec![
-        OutcomeName {
-            kind: OutcomeKind::Effect,
-            user: None,
-            target: None,
-            move_id: None,
-            effect: Some("quickclaw".into()),
-            hit: None,
-            nth: None,
-            turn,
-            value: OutcomeValue::Happens(false),
-        },
-        OutcomeName {
-            kind: OutcomeKind::Effect,
-            user: None,
-            target: None,
-            move_id: None,
-            effect: Some("quickdraw".into()),
-            hit: None,
-            nth: None,
-            turn,
-            value: OutcomeValue::Happens(false),
-        },
-    ]);
-
-    // Queue any declared actions of other Pokémon (for Sucker Punch, Upper Hand, etc.).
-    for decl in &hit.declared_actions {
-        if decl.user == hit.user {
-            continue;
-        }
-        let Ok(Some(act)) = to_queue_action(&base, decl) else {
-            continue;
-        };
-        let resolved = resolve::queue::resolve_action(&mut base, act, false);
-        for a in resolved.iter() {
-            base.queue.push(*a);
-        }
-    }
-
     // Resolve the user's own move action to get its exact priority and original_target.
     let user_decl = DeclaredAction {
         user: hit.user,
         kind: DeclaredActionKind::Move { move_id: hit.move_id, target: Some(hit.target), gimmick: None },
     };
-    let user_action = match to_queue_action(&base, &user_decl) {
-        Ok(Some(act)) => {
-            let resolved = resolve::queue::resolve_action(&mut base, act, false);
-            *resolved.last().expect("move action resolves to itself")
-        }
+    let (mut user_action, user_chances) = match resolve_declared(&mut base, &user_decl) {
+        Ok(Some((resolved, chances))) => (*resolved.last().expect("move action resolves to itself"), chances),
         _ => return HitResult::failed(QueryStatus::Unsupported, "invalid_move", hp_before),
     };
+    match queue_declared(board, hit, &mut base, &user_action, &user_chances) {
+        Ok(true) => user_action.source_effect = Some(ids::ROUND),
+        Ok(false) => {}
+        Err(reason) => return HitResult::failed(QueryStatus::Unsupported, reason, hp_before),
+    }
     let target_loc = match user_action.kind {
         ActionKind::Move { target_loc, .. } => target_loc,
         _ => resolve::targeting::loc_of(hit.user, hit.target),
@@ -1334,7 +1477,6 @@ pub fn query_order(board: &Board, actions: &[DeclaredAction]) -> OrderResult {
     let mut copy = board.battle.clone();
     copy.rng = BattleRng::new(Seed::fast(0));
     resolve::update_speed(&mut copy);
-    let turn = copy.turn();
 
     // Resolve each declared action, tracking which chance effects came up for it.
     struct ResolvedItem {
@@ -1346,53 +1488,13 @@ pub fn query_order(board: &Board, actions: &[DeclaredAction]) -> OrderResult {
 
     let mut items = Vec::<ResolvedItem>::new();
     for (idx, decl) in actions.iter().enumerate() {
-        let act = match to_queue_action(&copy, decl) {
-            Ok(Some(a)) => a,
+        let (resolved, chances) = match resolve_declared(&mut copy, decl) {
+            Ok(Some(r)) => r,
             Ok(None) => continue, // Pass produces no queued action.
             Err(reason) => {
                 return OrderResult { status: QueryStatus::Unsupported, reason, actions: Vec::new() };
             }
         };
-        // Force Quick Claw and Quick Draw to false so priority_tenths is deterministic,
-        // and inspect outcome_report() to see if either came up for this action.
-        copy.set_outcomes(vec![
-            OutcomeName {
-                kind: OutcomeKind::Effect,
-                user: Some(decl.user),
-                target: None,
-                move_id: None,
-                effect: Some("quickclaw".into()),
-                hit: None,
-                nth: None,
-                turn,
-                value: OutcomeValue::Happens(false),
-            },
-            OutcomeName {
-                kind: OutcomeKind::Effect,
-                user: Some(decl.user),
-                target: None,
-                move_id: None,
-                effect: Some("quickdraw".into()),
-                hit: None,
-                nth: None,
-                turn,
-                value: OutcomeValue::Happens(false),
-            },
-        ]);
-        let resolved = resolve::queue::resolve_action(&mut copy, act, false);
-        let report = copy.outcome_report();
-        let mut chances = Vec::new();
-        for r in &report {
-            if r.came_up > 0
-                && let Some(eff) = r.name.effect.as_deref()
-            {
-                match eff {
-                    "quickclaw" => chances.push("quickclaw"),
-                    "quickdraw" => chances.push("quickdraw"),
-                    _ => {}
-                }
-            }
-        }
         for a in resolved.iter() {
             let entry_chances = if matches!(a.kind, ActionKind::Move { .. }) { chances.clone() } else { Vec::new() };
             items.push(ResolvedItem { action_index: idx, user: decl.user, action: *a, chances: entry_chances });
@@ -1437,4 +1539,152 @@ pub fn query_order(board: &Board, actions: &[DeclaredAction]) -> OrderResult {
     }
 
     OrderResult { status: QueryStatus::Ok, reason: "", actions: entries }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::team::{Investment, PokemonSet, Team};
+    use crate::{Battle, BattleOptions, Choice, SlotAction};
+    use pikapro_data::Nature;
+
+    fn team(rng: &mut BattleRng) -> Team {
+        // Equal species and spreads across teams make ties common.
+        let pool: [(SpeciesId, AbilityId, [MoveId; 4]); 8] = [
+            (s::WHIMSICOTT, a::PRANKSTER, [ids::TAILWIND, ids::MOONBLAST, ids::TRICK_ROOM, ids::PROTECT]),
+            (s::DRAGONITE, a::INNER_FOCUS, [ids::EXTREME_SPEED, ids::DRAGON_CLAW, ids::PROTECT, ids::HAZE]),
+            (s::INCINEROAR, a::INTIMIDATE, [ids::FAKE_OUT, ids::FLARE_BLITZ, ids::PARTING_SHOT, ids::PROTECT]),
+            (s::RILLABOOM, a::GRASSY_SURGE, [ids::GRASSY_GLIDE, ids::WOOD_HAMMER, ids::U_TURN, ids::PROTECT]),
+            (s::TALONFLAME, a::GALE_WINGS, [ids::BRAVE_BIRD, ids::TAILWIND, ids::U_TURN, ids::PROTECT]),
+            (s::HAWLUCHA, a::UNBURDEN, [ids::CLOSE_COMBAT, ids::BRAVE_BIRD, ids::PROTECT, ids::ICY_WIND]),
+            (s::KYOGRE, a::DRIZZLE, [ids::WATER_SPOUT, ids::THUNDER, ids::ICY_WIND, ids::PROTECT]),
+            (s::BASCULEGION, a::SWIFT_SWIM, [ids::AQUA_JET, ids::WAVE_CRASH, ids::FOCUS_PUNCH, ids::PROTECT]),
+        ];
+        let mut picks = [0, 1, 2, 3, 4, 5, 6, 7];
+        rng.shuffle(&mut picks);
+        Team::new(
+            picks[..4]
+                .iter()
+                .map(|&i| {
+                    let (species, ability, moves) = pool[i];
+                    PokemonSet::new(species)
+                        .with_level(50)
+                        .with_ability(ability)
+                        .with_nature(Nature::Serious)
+                        .with_investment(Investment::Evs { evs: Stats::splat(0), ivs: Stats::splat(31) })
+                        .with_moves(&moves)
+                })
+                .collect(),
+        )
+    }
+
+    /// The actions the engine queued, as a caller would declare them.
+    fn declarations(battle: &Battle) -> Vec<DeclaredAction> {
+        let queue = battle.queue.as_slice();
+        let mut declared = Vec::new();
+        for action in queue {
+            let Some(mon) = action.mon else { continue };
+            let side = battle.state.side(mon.side);
+            let user = Position::new(mon.side, side.position_of(mon.id).unwrap() as u8);
+            let kind = match action.kind {
+                ActionKind::Move { move_id, target_loc, .. } => {
+                    let tera = queue.iter().any(|a| a.mon == action.mon && a.kind == ActionKind::Terastallize);
+                    let target = match target_loc {
+                        0 => None,
+                        l if l > 0 => Some(Position::new(mon.side.foe(), l as u8 - 1)),
+                        l => Some(Position::new(mon.side, (-l) as u8 - 1)),
+                    };
+                    DeclaredActionKind::Move { move_id, target, gimmick: tera.then_some(Gimmick::Terastallize) }
+                }
+                ActionKind::Switch { target } => {
+                    DeclaredActionKind::Switch { team_index: side.position_of(target.id).unwrap() as u8 }
+                }
+                _ => continue,
+            };
+            declared.push(DeclaredAction { user, kind });
+        }
+        declared
+    }
+
+    /// Order keys and tie groups are those of the engine's own sorted queue.
+    #[test]
+    fn order_matches_the_engine_sort_over_1000_turns() {
+        let (mut turns, mut ties, mut seed) = (0, 0, 0u64);
+        while turns < 1000 {
+            seed += 1;
+            assert!(seed < 2000, "only {turns} turns");
+            let mut rng = BattleRng::new(Seed::fast(seed));
+            let teams = [team(&mut rng), team(&mut rng)];
+            let options = BattleOptions::new(Seed::fast(seed));
+            let mut battle = Battle::new(Format::gen9_vgc(), teams, options).unwrap();
+            while !battle.is_over() && battle.turn() < 30 {
+                let mut choices: [Option<Choice>; 2] = [None; 2];
+                for side in SideId::BOTH {
+                    if !battle.legal_actions(side).is_waiting() {
+                        choices[side.index()] = Some(battle.legal_actions(side).sample(&mut rng));
+                    }
+                }
+                let start_of_turn = battle.requests == [Request::Move; 2]
+                    && battle.queue.is_empty()
+                    && choices.iter().all(|c| {
+                        matches!(c, Some(Choice::Actions(a)) if a.iter().all(|a| !matches!(a,
+                            SlotAction::Move { gimmick: Some(Gimmick::MegaEvolve), .. })))
+                    });
+                if start_of_turn {
+                    let mut engine = battle.clone();
+                    engine.set_outcomes(
+                        ["quickclaw", "quickdraw"]
+                            .map(|effect| OutcomeName {
+                                kind: OutcomeKind::Effect,
+                                user: None,
+                                target: None,
+                                move_id: None,
+                                effect: Some(effect.into()),
+                                hit: None,
+                                nth: None,
+                                turn: battle.turn(),
+                                value: OutcomeValue::Happens(false),
+                            })
+                            .to_vec(),
+                    );
+                    let requests = engine.requests;
+                    resolve::update_speed(&mut engine);
+                    resolve::add_choices(&mut engine, requests, choices);
+                    let declared = declarations(&engine);
+                    let board =
+                        Board::from_state(battle.format().clone(), *battle.state(), BoardExtra::default()).unwrap();
+                    let result = query_order(&board, &declared);
+                    // Recharge is not a dex move, and some boards need facts.
+                    if result.status == QueryStatus::Ok {
+                        let sorted = engine.queue.as_slice();
+                        assert_eq!(result.actions.len(), sorted.len(), "seed {seed}");
+                        let mut group = 0;
+                        for (i, (got, want)) in result.actions.iter().zip(sorted).enumerate() {
+                            if i > 0 && sorted[i - 1].compare(want).is_ne() {
+                                group += 1;
+                            } else if i > 0 {
+                                ties += 1;
+                            }
+                            let priority = want.priority as i16 * 10 + want.fractional_priority as i16;
+                            assert_eq!(
+                                (got.order, got.priority_tenths, got.speed, got.tie_group),
+                                (want.order, priority, want.speed, group),
+                                "seed {seed} turn {}",
+                                battle.turn()
+                            );
+                        }
+                        turns += 1;
+                    }
+                }
+                for side in SideId::BOTH {
+                    if let Some(choice) = choices[side.index()]
+                        && !battle.is_over()
+                    {
+                        battle.submit(side, choice).unwrap();
+                    }
+                }
+            }
+        }
+        assert!(ties > 0, "no ties were compared");
+    }
 }
