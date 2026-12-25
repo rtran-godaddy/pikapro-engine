@@ -10,6 +10,9 @@ export PATH := $(HOME)/.cargo/bin:$(PATH)
 export CARGO_HOME := $(CURDIR)/target/cargo-home
 export CARGO_BUILD_JOBS ?= 4
 export RUST_TEST_THREADS ?= 4
+# Keep target/ small: no incremental files, and only the line numbers that backtraces need.
+export CARGO_INCREMENTAL ?= 0
+export CARGO_PROFILE_DEV_DEBUG ?= line-tables-only
 
 PY := crates/pikapro-py
 VENV := $(CURDIR)/$(PY)/.venv
