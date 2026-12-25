@@ -332,6 +332,21 @@ fn parse_pokemon_extra(d: &Bound<'_, PyDict>, dex: &Dex, active_per_side: usize)
     if let Some(v) = d.get_item("mirror_coat_slot")? {
         ex.mirror_coat_slot = Some(if v.is_none() { None } else { Some(parse_position(&v, active_per_side)?) });
     }
+    if let Some(v) = get("charge_move")? {
+        ex.charge_move = Some(parse_move_id(&v, dex)?);
+    }
+    if let Some(v) = get("charge_target")? {
+        ex.charge_target = Some(parse_position(&v, active_per_side)?);
+    }
+    if let Some(v) = get("locked_move")? {
+        ex.locked_move = Some(parse_move_id(&v, dex)?);
+    }
+    if let Some(v) = get("encore_move")? {
+        ex.encore_move = Some(parse_move_id(&v, dex)?);
+    }
+    if let Some(v) = get("disable_move")? {
+        ex.disable_move = Some(parse_move_id(&v, dex)?);
+    }
     Ok(ex)
 }
 

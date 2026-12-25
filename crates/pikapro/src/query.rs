@@ -129,6 +129,16 @@ pub struct PokemonExtra {
     pub mirror_coat_damage: Option<u16>,
     /// Mirror Coat's stored attacker slot.
     pub mirror_coat_slot: Option<Option<Position>>,
+    /// The two-turn move being charged (Fly, Dig, Solar Beam, ...).
+    pub charge_move: Option<MoveId>,
+    /// Where the charging move was aimed (doubles).
+    pub charge_target: Option<Position>,
+    /// The move Outrage, Petal Dance or the like locked the Pokémon into.
+    pub locked_move: Option<MoveId>,
+    /// The move Encore locked the Pokémon into.
+    pub encore_move: Option<MoveId>,
+    /// The disabled move.
+    pub disable_move: Option<MoveId>,
 }
 
 /// Extra facts for one side that `SIDE_COLUMNS` does not carry.
@@ -766,8 +776,74 @@ fn decode_pokemon(
     if let Some(slot) = extra.mirror_coat_slot {
         mon.volatile_counters.mirror_coat_slot = slot;
     }
+    // Durations only end a volatile after the queried move.
+    if let Some(m) = extra.charge_move {
+        mon.volatile_counters.charge_move = m;
+        mon.volatile_counters.two_turn = 2;
+        mon.volatile_counters.charging = if semi_invulnerable(m) { 2 } else { 0 };
+    }
+    if let Some(m) = extra.locked_move {
+        mon.volatile_counters.locked_move_id = m;
+        mon.volatile_counters.locked_move = 2;
+        mon.volatile_counters.locked_true_duration = 2;
+    }
+    if let Some(m) = extra.encore_move {
+        mon.volatile_counters.encore_move = m;
+        mon.volatile_counters.encore = 2;
+    }
+    if let Some(m) = extra.disable_move {
+        mon.volatile_counters.disable_move = m;
+        mon.volatile_counters.disable = 2;
+    }
 
     Ok(mon)
+}
+
+fn semi_invulnerable(move_id: MoveId) -> bool {
+    matches!(move_id, ids::FLY | ids::DIG | ids::DIVE | ids::BOUNCE | ids::PHANTOM_FORCE | ids::SHADOW_FORCE)
+}
+
+/// Whether the Pokémon at `pos` is off the field charging its move, until it
+/// releases it.
+fn in_hiding(board: &Board, pos: Position) -> bool {
+    board.battle.state.at(pos).is_some_and(|m| m.volatiles.has(Volatiles::CHARGING))
+        && board.extra.pokemon[pos.side.index()][pos.slot as usize].charge_move.is_some_and(semi_invulnerable)
+}
+
+/// Checks that the engine would let the Pokémon at `pos` use `move_id`
+/// rather than a move it is locked into.
+fn check_lock(board: &Board, pos: Position, move_id: MoveId) -> Result<(), &'static str> {
+    let Some(mon) = board.battle.state.at(pos) else { return Ok(()) };
+    let extra = &board.extra.pokemon[pos.side.index()][pos.slot as usize];
+    let locks = [
+        (Volatiles::TWO_TURN_MOVE, extra.charge_move, "charge_move"),
+        (Volatiles::LOCKED_MOVE, extra.locked_move, "locked_move"),
+        (Volatiles::ENCORE, extra.encore_move, "encore_move"),
+        (Volatiles::UPROAR, Some(ids::UPROAR), ""),
+        (Volatiles::ROLLOUT, Some(ids::ROLLOUT), ""),
+    ];
+    for (flag, locked, name) in locks {
+        if mon.volatiles.has(flag) && locked.ok_or(name)? != move_id {
+            return Err("locked_into_other_move");
+        }
+    }
+    Ok(())
+}
+
+/// [`check_lock`] for a declared action, which a recharging Pokémon or one
+/// locked in place cannot make.
+fn check_declared(board: &Board, decl: &DeclaredAction) -> Result<(), &'static str> {
+    let Some(mon) = board.battle.state.at(decl.user) else { return Ok(()) };
+    let recharging = mon.volatiles.has(Volatiles::MUST_RECHARGE);
+    match decl.kind {
+        DeclaredActionKind::Move { .. } if recharging => Err("must_recharge"),
+        DeclaredActionKind::Move { move_id, .. } => check_lock(board, decl.user, move_id),
+        DeclaredActionKind::Switch { .. } | DeclaredActionKind::Pass if mon.volatiles.has(Volatiles::LOCKING) => {
+            Err("locked_into_other_move")
+        }
+        DeclaredActionKind::Switch { .. } if recharging => Err("must_recharge"),
+        _ => Ok(()),
+    }
 }
 
 /// Checks whether a Pokémon's speed-related extra facts are present.
@@ -826,6 +902,10 @@ fn check_hit_facts(board: &Board, hit: &HitQuery) -> Result<(), (QueryStatus, &'
     {
         return Err((QueryStatus::Unsupported, "variable_multihit"));
     }
+    // Moves whose damage comes on a later turn.
+    if matches!(hit.move_id, ids::FUTURE_SIGHT | ids::DOOM_DESIRE) {
+        return Err((QueryStatus::Unsupported, "delayed_damage"));
+    }
     // Random-power or move-calling moves.
     if matches!(
         hit.move_id,
@@ -853,7 +933,44 @@ fn check_hit_facts(board: &Board, hit: &HitQuery) -> Result<(), (QueryStatus, &'
         }
     }
 
+    let unsupported = |reason| (QueryStatus::Unsupported, reason);
+    // What the volatiles of the board lock in or hide.
+    for side in SideId::BOTH {
+        for slot in 0..battle.format.active_per_side() as u8 {
+            let pos = Position::new(side, slot);
+            if battle.state.at(pos).is_some_and(|m| m.volatiles.has(Volatiles::CHARGING | Volatiles::TWO_TURN_MOVE))
+                && board.extra.pokemon[side.index()][slot as usize].charge_move.is_none()
+            {
+                return Err(unsupported("charge_move"));
+            }
+        }
+    }
+    check_lock(board, hit.user, hit.move_id).map_err(unsupported)?;
+    let user_extra = &board.extra.pokemon[hit.user.side.index()][hit.user.slot as usize];
+    if user.volatiles.has(Volatiles::DISABLE) && user_extra.disable_move.is_none() {
+        return Err(unsupported("disable_move"));
+    }
+    if user.volatiles.has(Volatiles::LOCK_ON) && target.volatiles.has(Volatiles::CHARGING) {
+        return Err(unsupported("lock_on"));
+    }
+    // The release turn of a two-turn move keeps its target.
+    if user.volatiles.has(Volatiles::CHARGING) && battle.format.active_per_side() > 1 {
+        let Some(aimed) = user_extra.charge_target else {
+            return Err(unsupported("charge_target"));
+        };
+        if aimed != hit.target && battle.state.at(aimed).is_some_and(|m| !m.is_fainted()) {
+            return Err(unsupported("locked_into_other_move"));
+        }
+    }
+    for decl in hit.declared_actions.iter().filter(|d| d.user != hit.user) {
+        check_declared(board, decl).map_err(unsupported)?;
+    }
+
     // Moves and abilities that need to know what others do this turn.
+    // A target in the air or underground can be reached once it has landed.
+    if in_hiding(board, hit.target) && !hit.declared_actions.iter().any(|a| a.user == hit.target) {
+        return Err((QueryStatus::NeedsAction, "semi_invulnerable"));
+    }
     let declared = |pos: Position| hit.declared_actions.iter().find(|a| a.user == pos);
     if let Some(need) = match hit.move_id {
         ids::SUCKER_PUNCH => Some("sucker_punch"),
@@ -873,6 +990,17 @@ fn check_hit_facts(board: &Board, hit: &HitQuery) -> Result<(), (QueryStatus, &'
             .flat_map(|side| (0..battle.format.active_per_side() as u8).map(move |slot| Position::new(side, slot)))
             .filter(|&p| p != hit.user && battle.state.at(p).is_some_and(|m| !m.is_fainted()))
     };
+    let reads_target = matches!(
+        hit.move_id,
+        ids::SUCKER_PUNCH | ids::THUNDERCLAP | ids::UPPER_HAND | ids::PAYBACK | ids::BOLT_BEAK | ids::FISHIOUS_REND
+    );
+    let reads_all = analytic(battle, hit.user) || hit.move_id == ids::ROUND;
+    if others()
+        .filter(|&p| reads_all || (reads_target && p == hit.target))
+        .any(|p| battle.state.at(p).is_some_and(|m| m.volatiles.has(Volatiles::MUST_RECHARGE)))
+    {
+        return Err(unsupported("must_recharge"));
+    }
     if analytic(battle, hit.user) && others().any(|p| declared(p).is_none()) {
         return Err((QueryStatus::NeedsAction, "analytic"));
     }
@@ -1133,6 +1261,7 @@ fn changes_hit(board: &Board, hit: &HitQuery, user_priority: i8, other: Position
         _ => false,
     };
     guarded
+        || other == hit.target && in_hiding(board, other)
         || match hit.move_id {
             ids::AVALANCHE | ids::REVENGE => {
                 let bit =
@@ -1377,6 +1506,11 @@ fn classify_non_hit(
     ]);
     resolve::moves::run_move(&mut copy, hit.user, hit.move_id, target_loc, run_opts);
 
+    let charging = |b: &Battle| b.state.at(hit.user).is_some_and(|m| m.volatiles.has(Volatiles::TWO_TURN_MOVE));
+    if charging(&copy) && !charging(base) {
+        return (QueryStatus::Stopped, "charging");
+    }
+
     let events = copy.events();
     let is_target = |p: Position| p == hit.target;
 
@@ -1471,6 +1605,12 @@ pub fn query_order(board: &Board, actions: &[DeclaredAction]) -> OrderResult {
         }
         if let Err(missing) = check_speed_facts(&board.battle, &board.extra, decl.user) {
             return OrderResult { status: QueryStatus::Unsupported, reason: missing, actions: Vec::new() };
+        }
+    }
+
+    for decl in actions {
+        if let Err(reason) = check_declared(board, decl) {
+            return OrderResult { status: QueryStatus::Unsupported, reason, actions: Vec::new() };
         }
     }
 

@@ -256,14 +256,25 @@ order = pikapro.query_order(
   - `status="needs_action"`: an action the result depends on was not declared.
     The target's for `Sucker Punch`, `Thunderclap`, `Upper Hand`, `Payback`,
     `Bolt Beak` and `Fishious Rend`; every other active Pokémon's for Analytic
-    and `Round`; the ally's for a Pledge move.
+    and `Round`; the ally's for a Pledge move; the target's while it is in
+    the air or underground (`semi_invulnerable`).
   - `status="unsupported"`: a declared switch (`switch`) or Terastallization
     (`terastallize`); a tie in order with a Pokémon whose turn matters
     (`speed_tie`); Quick Claw or Quick Draw that could change that order
     (`order_chance`); two different Pledge moves (`pledge_combo`); or an
     earlier action that would change this hit (`earlier_action`: a protecting,
     redirecting or ally-boosting move, and damage before moves such as
-    `Avalanche`, `Assurance`, `Counter`, `Rage Fist` or `Focus Punch`).
+    `Avalanche`, `Assurance`, `Counter`, `Rage Fist` or `Focus Punch`, and a
+    charging target that lands first).
+  - A board in the middle of a move needs more of `extra`: `charge_move` (and
+    in doubles the user's `charge_target`, a slot such as `"p2a"`),
+    `locked_move`, `encore_move` and `disable_move`. Without the one its
+    volatile calls for, the status is `unsupported` with that name. Both
+    functions refuse a declared action other than the move a Pokémon is locked
+    into (`locked_into_other_move`), and `query_order` any move of a
+    recharging one (`must_recharge`: declare `"pass"`).
+  - A two-turn move that only starts to charge is `stopped` (`charging`), and
+    Future Sight and Doom Desire are `unsupported` (`delayed_damage`).
 - `query_order` resolves and sorts the opening-turn actions deterministically,
   grouping equal sort keys into one `tie_group` (never returning a random
   tie-break as fact), reporting `quickclaw` / `quickdraw` in `chance_effects`,

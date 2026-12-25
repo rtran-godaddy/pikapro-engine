@@ -35,10 +35,10 @@ def extra_from_battle(battle: pikapro.Battle) -> dict:
             vc = mon.volatile_counters
             ab = vc.ability_state
             orig = list(mon.base_types)
-            # Determine if Unburden volatile bit is set.
-            unburden = "unburden" in pikapro.volatiles(
-                [int(battle.arrays()[0][s_idx, pos, COL[f"volatiles{k}"]]) for k in range(4)]
+            vols = set(
+                pikapro.volatiles([int(battle.arrays()[0][s_idx, pos, COL[f"volatiles{k}"]]) for k in range(4)])
             )
+            unburden = "unburden" in vols
             times_attacked = (
                 int(vc.times_attacked)
                 if battle.format.startswith("champions") or "champions" in battle.format
@@ -75,6 +75,17 @@ def extra_from_battle(battle: pikapro.Battle) -> dict:
             }
             if choice_lock is not None:
                 entry["choice_lock"] = choice_lock
+            if "two_turn_move" in vols:
+                entry["charge_move"] = vc.charge_move
+                loc = int(vc.charge_target_loc)
+                if loc:
+                    entry["charge_target"] = f"p{(1 - s_idx if loc > 0 else s_idx) + 1}{'ab'[abs(loc) - 1]}"
+            if "locked_move" in vols:
+                entry["locked_move"] = vc.locked_move_id
+            if "encore" in vols:
+                entry["encore_move"] = vc.encore_move
+            if "disable" in vols:
+                entry["disable_move"] = vc.disable_move
             mons[(s_idx, pos)] = entry
     fld = st.field
     field_extra = {
@@ -754,7 +765,7 @@ def fork_hit(battle, choices, user: str, target: str, crit: bool, roll: int) -> 
     for ev in fork.events(start=start):
         if isinstance(ev, str):
             continue
-        if ev._variant == "Move" and ev["from"] is None:
+        if ev._variant == "Move" and ev["from"] in (None, "LockedMove"):
             if moved:
                 break
             moved = slot_of(ev.user.pos) == user
@@ -818,11 +829,6 @@ def round_trip_hits(battle, rng) -> int:
         return 0
     p, s, f = battle.arrays()
     ex = extra_from_battle(battle)
-    for side in (0, 1):
-        for slot in range(2):
-            vols = set(pikapro.volatiles([int(p[side, slot, COL[f"volatiles{k}"]]) for k in range(4)]))
-            if vols & {"locked_move", "two_turn_move", "encore", "must_recharge", "uproar", "rollout"}:
-                return 0
     st = battle.state()
     actions = [
         (f"p{side + 1}{'ab'[slot]}", a)
@@ -988,6 +994,189 @@ def test_declared_actions_that_cannot_be_judged_are_refused():
     claw = solo("Blissey", "Serene Grace", "Tackle", "Splash").replace("Blissey", "Blissey @ Quick Claw")
     fast = solo("Dragapult", "Infiltrator", "Payback", "Splash")
     assert reason(fast, claw, "Payback", ("move", "Tackle", "p1a")) == "order_chance"
+
+
+def charging_turn(move: str, user: str = "Dragonite"):
+    """p1a has just started `move` against a Blissey that used Splash."""
+    battle = make_battle(
+        "gen9singles",
+        solo(user, "Inner Focus", move, "Splash"),
+        solo("Blissey", "Serene Grace", "Thunderbolt", "Surf", "Earthquake", "Splash"),
+    )
+    battle.submit(0, f"move {pikapro.to_id(move)}")
+    battle.submit(1, "move splash")
+    return battle, battle.arrays(), extra_from_battle(battle)
+
+
+def without(ex: dict, fact: str) -> dict:
+    mons = {k: {f: v for f, v in d.items() if f != fact} for k, d in ex["pokemon"].items()}
+    return {**ex, "pokemon": mons}
+
+
+@pytest.mark.parametrize(
+    "charging, reaches",
+    [("Fly", {}), ("Dig", {"Earthquake"}), ("Dive", {"Surf"}), ("Solar Beam", {"Thunderbolt", "Surf", "Earthquake"})],
+)
+def test_two_turn_target(charging, reaches):
+    # Snorlax is slower than Blissey, so it is still charging when hit.
+    battle, board, ex = charging_turn(charging, "Snorlax")
+    for move in ("Thunderbolt", "Surf", "Earthquake"):
+        hit = [(0, "p2a", move, "p1a", False, [("p1a", ("move", charging, "p2a"))])]
+        missing = pikapro.query_hits(battle.format, *board, without(ex, "charge_move"), hit)
+        assert missing["status"] == ["unsupported"] and missing["reason"] == ["charge_move"]
+        result = pikapro.query_hits(battle.format, *board, ex, hit)
+        if move not in reaches:
+            assert result["status"] == ["stopped"] and result["reason"] == ["invulnerable"], (move, result["reason"])
+        else:
+            assert result["status"] == ["ok"], (move, result["reason"])
+        dealt = fork_damage(battle, "p2a", "p1a", (f"move {pikapro.to_id(charging)}", f"move {pikapro.to_id(move)}"))
+        assert dealt == int(result["damage"][0, 0]), move
+
+
+def fork_damage(battle, user: str, target: str, choices) -> int:
+    """The damage `user`'s move does to `target` at roll 85 on a fork."""
+    hp = int(battle.state().sides[int(target[1]) - 1].team[0].hp)
+    return hp - fork_hit(battle, choices, user, target, False, 85)
+
+
+def test_charging_target_that_lands_first():
+    battle, board, ex = charging_turn("Fly")
+    undeclared = pikapro.query_hits(battle.format, *board, ex, [(0, "p2a", "Thunderbolt", "p1a", False)])
+    assert undeclared["status"] == ["needs_action"] and undeclared["reason"] == ["semi_invulnerable"]
+    hit = [(0, "p2a", "Thunderbolt", "p1a", False, [("p1a", ("move", "Fly", "p2a"))])]
+    first = pikapro.query_hits(battle.format, *board, ex, hit)
+    assert first["status"] == ["unsupported"] and first["reason"] == ["earlier_action"]
+
+
+@pytest.mark.parametrize("charging", ["Fly", "Dig", "Solar Beam"])
+def test_two_turn_release(charging):
+    battle, board, ex = charging_turn(charging)
+    reply = [("p2a", ("move", "Splash"))]
+    hit = [(0, "p1a", charging, "p2a", False, reply)]
+    result = pikapro.query_hits(battle.format, *board, ex, hit)
+    assert result["status"] == ["ok"], result["reason"]
+    assert_matches_fork(battle, (f"move {pikapro.to_id(charging)}", "move splash"), "p1a", "p2a", False, result, 0)
+
+    other = pikapro.query_hits(battle.format, *board, ex, [(0, "p1a", "Splash", "p2a", False, reply)])
+    assert other["status"] == ["unsupported"]
+    other = pikapro.query_hits(battle.format, *board, ex, [(0, "p1a", "Tackle", "p2a", False, reply)])
+    assert other["reason"] == ["locked_into_other_move"]
+    for action in (("move", "Splash"), ("switch", 0)):
+        order = pikapro.query_order(battle.format, *board, ex, [("p1a", action)])
+        assert order["status"] == ["unsupported"] and order["reason"] == ["locked_into_other_move"]
+    locked = pikapro.query_order(battle.format, *board, ex, [("p1a", ("move", charging, "p2a"))])
+    assert locked["status"] == ["ok"], locked["reason"]
+
+
+def test_release_in_doubles_keeps_its_target():
+    flyer = solo("Dragonite", "Inner Focus", "Fly", "Splash")
+    wall = solo("Blissey", "Serene Grace", "Splash")
+    battle = make_battle("gen9doubles", flyer + "\n" + wall, wall + "\n" + wall)
+    battle.submit(0, "move fly 2, move splash")
+    battle.submit(1, "move splash, move splash")
+    board, ex = battle.arrays(), extra_from_battle(battle)
+    aimed = pikapro.query_hits(battle.format, *board, ex, [(0, "p1a", "Fly", "p2b", False)])
+    assert aimed["status"] == ["ok"], aimed["reason"]
+    other = pikapro.query_hits(battle.format, *board, ex, [(0, "p1a", "Fly", "p2a", False)])
+    assert other["reason"] == ["locked_into_other_move"]
+    missing = pikapro.query_hits(battle.format, *board, without(ex, "charge_target"), [(0, "p1a", "Fly", "p2b", False)])
+    assert missing["status"] == ["unsupported"] and missing["reason"] == ["charge_target"]
+
+
+def test_lock_on_into_a_charging_target_is_refused():
+    battle, (p, s, f), ex = charging_turn("Fly", "Snorlax")
+    p = p.copy()
+    set_volatile(p[1, 0], "lock_on")
+    hit = [(0, "p2a", "Thunderbolt", "p1a", False, [("p1a", ("move", "Fly", "p2a"))])]
+    out = pikapro.query_hits(battle.format, p, s, f, ex, hit)
+    assert out["status"] == ["unsupported"] and out["reason"] == ["lock_on"]
+
+
+def test_charge_turn_and_delayed_damage():
+    battle = make_battle(
+        "gen9singles",
+        solo("Dragonite", "Inner Focus", "Fly", "Future Sight"),
+        solo("Blissey", "Serene Grace", "Splash"),
+    )
+    board = battle.arrays()
+    out = pikapro.query_hits(
+        battle.format,
+        *board,
+        None,
+        [(0, "p1a", "Fly", "p2a", False), (0, "p1a", "Future Sight", "p2a", False)],
+    )
+    assert out["status"] == ["stopped", "unsupported"]
+    assert out["reason"] == ["charging", "delayed_damage"]
+
+
+@pytest.mark.parametrize("fact, lock", [("encore_move", "Encore"), ("disable_move", "Disable")])
+def test_encore_and_disable(fact, lock):
+    battle = make_battle(
+        "gen9singles",
+        solo("Snorlax", "Thick Fat", "Splash", "Crunch"),
+        solo("Corviknight", "Pressure", lock, "Splash"),
+    )
+    first = "Splash" if lock == "Encore" else "Crunch"
+    for reply in ("splash", pikapro.to_id(lock)):
+        battle.submit(0, f"move {pikapro.to_id(first)}")
+        battle.submit(1, f"move {reply}")
+    board, ex = battle.arrays(), extra_from_battle(battle)
+    hit = [(0, "p1a", "Crunch", "p2a", False)]
+    missing = pikapro.query_hits(battle.format, *board, without(ex, fact), hit)
+    assert missing["status"] == ["unsupported"] and missing["reason"] == [fact]
+    result = pikapro.query_hits(battle.format, *board, ex, hit)
+    if lock == "Encore":
+        assert result["reason"] == ["locked_into_other_move"]
+        order = pikapro.query_order(battle.format, *board, ex, [("p1a", ("move", "Crunch"))])
+        assert order["reason"] == ["locked_into_other_move"]
+        order = pikapro.query_order(battle.format, *board, without(ex, fact), [("p1a", ("move", "Splash"))])
+        assert order["reason"] == [fact]
+    else:
+        assert result["status"] == ["stopped"] and result["reason"] == ["disabled"]
+
+
+def test_locked_move_and_recharge():
+    battle = make_battle(
+        "gen9singles",
+        solo("Dragonite", "Inner Focus", "Outrage", "Splash"),
+        solo("Corviknight", "Pressure", "Splash"),
+    )
+    battle.submit(0, "move outrage")
+    battle.submit(1, "move splash")
+    board, ex = battle.arrays(), extra_from_battle(battle)
+    hit = [(0, "p1a", "Outrage", "p2a", False)]
+    missing = pikapro.query_hits(battle.format, *board, without(ex, "locked_move"), hit)
+    assert missing["reason"] == ["locked_move"]
+    result = pikapro.query_hits(battle.format, *board, ex, hit)
+    assert result["status"] == ["ok"], result["reason"]
+    assert_matches_fork(battle, ("move outrage", "move splash"), "p1a", "p2a", False, result, 0)
+
+    battle = make_battle(
+        "gen9singles",
+        solo("Snorlax", "Thick Fat", "Payback", "Splash"),
+        solo("Dragapult", "Infiltrator", "Hyper Beam", "Splash"),
+    )
+    battle.submit(0, "move splash")
+    battle.submit(1, "move hyperbeam")
+    board, ex = battle.arrays(), extra_from_battle(battle)
+    for reply in ("pass",), ("move", "Splash"):
+        out = pikapro.query_hits(battle.format, *board, ex, [(0, "p1a", "Payback", "p2a", False, [("p2a", reply)])])
+        assert out["reason"] == ["must_recharge"], out["status"]
+    order = pikapro.query_order(battle.format, *board, ex, [("p2a", ("move", "Splash"))])
+    assert order["reason"] == ["must_recharge"]
+
+
+def test_confused_user():
+    battle = make_battle(
+        "gen9singles",
+        solo("Snorlax", "Thick Fat", "Crunch", "Splash"),
+        solo("Dragapult", "Infiltrator", "Confuse Ray", "Splash"),
+    )
+    battle.submit(0, "move splash")
+    battle.submit(1, "move confuseray")
+    board, ex = battle.arrays(), extra_from_battle(battle)
+    out = pikapro.query_hits(battle.format, *board, ex, [(0, "p1a", "Crunch", "p2a", False)])
+    assert out["status"] == ["ok"] and out["damage"][0, 0] > 0, out["reason"]
 
 
 def test_round_trip_order_1000_turns():
