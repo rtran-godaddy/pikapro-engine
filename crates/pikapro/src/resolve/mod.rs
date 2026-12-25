@@ -932,7 +932,7 @@ fn run_switch(battle: &mut Battle, first: Option<MonRef>) {
             order.push((Position::new(side, index as u8), s.team[index].speed));
         }
     }
-    queue::speed_sort_by_speed(&mut order, &mut battle.rng);
+    queue::sort_active(battle, &mut order);
     let order: StackVec<Position, 4> = order.iter().map(|&(pos, _)| pos).collect();
     // `fieldEvent('SwitchIn', switchersIn)`.
     handlers::run_switch_in(battle, &switchers, &order);

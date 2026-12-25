@@ -46,6 +46,7 @@ use super::{DamageSource, actor, apply_damage, boosts, field};
 use crate::battle::Battle;
 use crate::event::{BattleEvent, FailNote};
 use crate::format::Mechanics;
+use crate::outcome::chance_of;
 use crate::state::{MoveResult, PokemonState, Position, PseudoWeather, SideId, Status, Terrain, Volatiles, Weather};
 use crate::stats::apply_stage;
 use crate::typing;
@@ -577,7 +578,7 @@ pub(crate) fn on_base_power(
         }
         ids::FACADE => boost(!matches!(u.status, Status::None | Status::Sleep { .. }), 8192),
         ids::FICKLE_BEAM => {
-            if battle.rng.chance(3, 10) {
+            if battle.chance_named(3, 10, || chance_of("ficklebeam", user).target(target).of_move(move_id)) {
                 // `attrLastMove('[anim] Fickle Beam All Out')`.
                 battle.attr_last_move(crate::event::MoveAttr::Anim(crate::event::MoveAnim::FickleBeamAllOut));
                 let actor = actor(battle, user);

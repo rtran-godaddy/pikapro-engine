@@ -21,6 +21,21 @@ use super::{events, faint_messages, field, multiturn, power, protect, status, vo
 use crate::battle::Battle;
 use crate::state::{Position, SideId};
 
+/// Sorts an event's handlers with the battle's draws and named ties.
+#[inline(always)]
+pub(crate) fn sort_handlers(battle: &mut Battle, list: &mut [Handler]) {
+    speed_sort(list, &mut battle.rng, Handler::compare);
+    battle.ties_named(
+        "effects",
+        list,
+        |a, b| a.compare(b) == Ordering::Equal,
+        |h| match h.holder {
+            Holder::Pokemon(p) | Holder::SideOn(p) | Holder::FieldOn(p) | Holder::Slot(p) => Some(p),
+            Holder::Field | Holder::Side(_) => None,
+        },
+    );
+}
+
 /// Where an effect lives (Showdown's `effectHolder`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Holder {
@@ -286,7 +301,7 @@ pub(crate) fn run_residual(battle: &mut Battle) {
         }
     }
     sort_by_holder(battle, &mut handlers);
-    speed_sort(&mut handlers, &mut battle.rng, Handler::compare);
+    sort_handlers(battle, &mut handlers);
     for handler in handlers.iter() {
         // Handlers on a fainted Pokémon are skipped (slot conditions' are
         // held by the slot).
@@ -334,7 +349,7 @@ pub(crate) fn run_switch_in(battle: &mut Battle, switchers: &[Position], speed_o
             super::hazards::switch_in_handlers(battle, pos, speed, &mut handlers);
         }
     }
-    speed_sort(&mut handlers, &mut battle.rng, Handler::compare);
+    sort_handlers(battle, &mut handlers);
     for handler in handlers.iter() {
         if let Some(pos) = handler.holder.fainted_pokemon()
             && battle.state.side(pos.side).active[pos.slot as usize].is_none()
@@ -462,7 +477,7 @@ pub(crate) fn run_before_move(
     if handlers.is_empty() {
         return events::Relay::True;
     }
-    speed_sort(&mut handlers, &mut battle.rng, Handler::compare);
+    sort_handlers(battle, &mut handlers);
     // `recharge` is not a dex move.
     // The dex's data (`&'static`: no copy).
     let dex = battle.format.dex;

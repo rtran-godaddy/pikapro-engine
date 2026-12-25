@@ -47,7 +47,10 @@ b = pikapro.Battle(format, [team1, team2], seed=0, log=True, players=("Alice", "
 | `submit(side, choice)` | an index, a list of per-slot indices, a Showdown string or a `Choice`. Returns whether the turn resolved. An illegal choice raises `ValueError` and changes nothing |
 | `open_team_sheets()` | at team preview, the `\|showteam\|` lines Showdown's room sends when both players accept open team sheets |
 | `view(side)` | the side's player view, a `pikapro.rl.BattleView`: what the player has seen |
-| `fork(seed=None)` | a copy. With a seed, its randomness is reseeded (determinised rollouts). The state is `Copy`, so the cost is the event log: use `log=False` for search |
+| `fork(seed=None, outcomes=None)` | a copy. With a seed, its randomness is reseeded (determinised rollouts); `outcomes` as `set_outcomes` takes them. The state is `Copy`, so the cost is the event log: use `log=False` for search |
+| `set_outcomes(outcomes)` | chooses results for some coming random draws, each a dict: `{"kind": "hit", "user": "p1a", "move": "rockslide", "target": "p2b", "value": False}`. The rest stays random |
+| `outcome_report()` | what became of each: `set`, `impossible`, `never_came_up`, `overruled` or `pending` |
+| `record_outcomes(on=True)`, `recorded_outcomes()` | the outcomes that came up, as `set_outcomes` takes them |
 | `events(start=0)` | typed events (see below) |
 | `log(perspective="omniscient", start=0)` | Showdown log lines for `"omniscient"`, `"p1"`, `"p2"` or `"spectator"` |
 | `raw_log(start=0)`, `header()` | Showdown's raw stream with its `\|split\|` blocks; the lines before the first event |
