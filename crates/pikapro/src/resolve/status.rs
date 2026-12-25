@@ -31,6 +31,7 @@ use super::{DamageSource, actor, apply_damage};
 use crate::battle::Battle;
 use crate::event::BattleEvent;
 use crate::format::Mechanics;
+use crate::outcome::{Label, OutcomeKind, chance_of};
 use crate::state::{PokemonState, Position, SideId, Status};
 
 /// Moves whose status effect needs code beyond their data: Thunder Wave's
@@ -194,6 +195,9 @@ pub(crate) fn set_status_from(
         // `startTime = random(2, 5)`; the Champions mod uses `sample([2, 3, 3])`.
         Status::Sleep { .. } => {
             let turns = if champions { *battle.rng.sample(&[2, 3, 3]) } else { battle.rng.random_range(2, 5) as u8 };
+            let turns = battle.number_named(turns, 2, if champions { 3 } else { 4 }, || {
+                Label::new(OutcomeKind::Turns).effect("slp").maybe_user(source).target(target)
+            });
             Status::Sleep { turns }
         }
         other => other,
@@ -308,7 +312,7 @@ fn cant(battle: &mut Battle, pos: Position) -> bool {
 fn par_before_move(battle: &mut Battle, handler: &Handler) -> bool {
     let Some(pos) = holder_with(battle, handler, StatusId::Paralysis) else { return true };
     let denominator = if battle.format.mechanics == Mechanics::Champions { 8 } else { 4 };
-    if battle.rng.chance(1, denominator) {
+    if battle.chance_named(1, denominator, || chance_of("fullparalysis", pos)) {
         return cant(battle, pos);
     }
     true
@@ -345,12 +349,12 @@ fn frz_before_move(battle: &mut Battle, handler: &Handler) -> bool {
         }
     }
     let thawed = match battle.format.mechanics {
-        Mechanics::ScarletViolet => battle.rng.chance(1, 5),
+        Mechanics::ScarletViolet => battle.chance_named(1, 5, || chance_of("thaw", pos)),
         Mechanics::Champions => {
             let mon = battle.state.at_mut(pos).expect("holder is active");
             let Status::Freeze { turns } = &mut mon.status else { unreachable!("checked by holder_with") };
             *turns = turns.saturating_sub(1);
-            *turns == 0 || battle.rng.chance(1, 4)
+            *turns == 0 || battle.chance_named(1, 4, || chance_of("thaw", pos))
         }
     };
     if thawed {

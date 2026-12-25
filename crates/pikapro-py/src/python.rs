@@ -19,6 +19,7 @@ use pikapro_rl::vec::Teams;
 
 use crate::arrays;
 use crate::game::{self, Game};
+use crate::outcome;
 use crate::pool::{ActionMode, MaskKind, Pool, PoolConfig, Totals};
 use crate::rl::array;
 use crate::space::ActionSpace;
@@ -1288,14 +1289,53 @@ impl PyBattle {
 
     /// A copy. Without `seed` it continues with the same random stream
     /// (identical future); with one, its future randomness comes from
-    /// `seed` (a determinised rollout).
-    #[pyo3(signature = (seed=None))]
-    fn fork(&self, seed: Option<&Bound<'_, PyAny>>) -> PyResult<PyBattle> {
+    /// `seed` (a determinised rollout). `outcomes` names outcomes for the
+    /// copy (`set_outcomes`); without it the copy keeps this battle's.
+    #[pyo3(signature = (seed=None, outcomes=None))]
+    fn fork(&self, seed: Option<&Bound<'_, PyAny>>, outcomes: Option<&Bound<'_, PyAny>>) -> PyResult<PyBattle> {
         let mut game = self.game.clone();
         if let Some(seed) = seed {
             game.battle = self.game.battle.fork(seed_arg(seed)?);
         }
+        if let Some(outcomes) = outcomes {
+            let names = outcome::parse_all(outcomes, &game.battle)?;
+            game.battle.set_outcomes(names);
+        }
         Ok(PyBattle { game })
+    }
+
+    /// Chooses results for some of the coming random draws, replacing the
+    /// outcomes named before (`[]` removes them). Everything not named
+    /// stays random. Each outcome is a dict: `kind` (`hit`, `crit`,
+    /// `damage`, `effect`, `speed_tie`, `turns` or `hits`), `value`, and
+    /// what it is about: `user` and `target` (`"p1a"`), `move`, `effect`,
+    /// `hit` (which hit of a multi-hit move), `turn` (this one unless
+    /// given) and `nth` (only the nth time the rest comes up in the turn).
+    /// What is left out matches anything; the first outcome that fits a
+    /// draw decides it. `outcome_report` says what became of each.
+    fn set_outcomes(&mut self, outcomes: &Bound<'_, PyAny>) -> PyResult<()> {
+        let names = outcome::parse_all(outcomes, &self.game.battle)?;
+        self.game.battle.set_outcomes(names);
+        Ok(())
+    }
+
+    /// Each named outcome with its `status`: `set`, `impossible` (`why`
+    /// says more), `never_came_up`, `overruled` (an earlier outcome in the
+    /// list decided) or `pending` (its turn is not over).
+    fn outcome_report<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        self.game.battle.outcome_report().iter().map(|r| outcome::report_dict(py, r, self.dex())).collect()
+    }
+
+    /// Starts (afresh) or stops recording the outcomes that come up.
+    #[pyo3(signature = (on=true))]
+    fn record_outcomes(&mut self, on: bool) {
+        self.game.battle.record_outcomes(on);
+    }
+
+    /// The outcomes that came up since `record_outcomes`, as
+    /// `set_outcomes` takes them.
+    fn recorded_outcomes<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        self.game.battle.recorded_outcomes().iter().map(|n| outcome::name_dict(py, n, self.dex())).collect()
     }
 
     fn __copy__(&self) -> PyBattle {

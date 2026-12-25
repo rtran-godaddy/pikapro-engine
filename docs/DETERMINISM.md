@@ -25,6 +25,11 @@ conformance testing relies on it for comparing against Showdown.
    CONFORMANCE.md) and treat a changed draw order as a behaviour change in
    review.
 
+6. **A named outcome still uses up its draw.** `Battle::set_outcomes` replaces
+   the result of a draw after it is made. Give a new draw a name through
+   `Battle::chance_named` or `number_named` (`outcome.rs`), never by skipping it.
+   With outcomes named, they are an input too, like the seed.
+
 ## RNG backends
 
 `BattleRng` exposes Showdown's derived operations with Showdown's exact

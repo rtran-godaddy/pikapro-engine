@@ -673,7 +673,7 @@ pub(crate) fn run_ability(
                     }
                 }
             }
-            crate::resolve::queue::speed_sort_by_speed(&mut targets, &mut battle.rng);
+            crate::resolve::queue::sort_active(battle, &mut targets);
             // `this.speedSort(hitTargets)` sorts `move.hitTargets` itself:
             // Sparkling Aria's `onAfterMove` cures in this order (the only
             // later reader of the order).

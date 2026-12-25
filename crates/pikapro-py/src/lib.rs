@@ -27,6 +27,8 @@ pub mod volatiles;
 pub use pikapro_rl::{arrays, pool, space, teams};
 
 #[cfg(feature = "python")]
+mod outcome;
+#[cfg(feature = "python")]
 mod python;
 #[cfg(feature = "python")]
 mod rl;

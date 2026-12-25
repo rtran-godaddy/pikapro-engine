@@ -26,6 +26,7 @@ use super::manipulation::has_type;
 use super::{DamageSource, HealSource, actor, apply_damage, apply_heal, moves};
 use crate::battle::Battle;
 use crate::event::BattleEvent;
+use crate::outcome::{Label, OutcomeKind};
 use crate::state::{PokemonState, Position};
 
 /// Showdown's `hitStepAccuracy` for one target: OHKO immunity and accuracy,
@@ -104,9 +105,15 @@ pub(crate) fn hit_step_accuracy(
             _ => Some(0),
         }
     };
+    let label = || Label::new(OutcomeKind::Hit).user(user).target(target).of_move(move_id).hit(1);
     match acc {
-        None => true,
-        Some(acc) if battle.rng.chance(acc, 100) => true,
+        None => {
+            if battle.outcomes.is_some() {
+                battle.settle_chance(label(), true, true, false);
+            }
+            true
+        }
+        Some(acc) if battle.chance_named(acc, 100, label) => true,
         miss => {
             // A `smartTarget` move's first miss is silent and
             // turns `smartTarget` off.
@@ -142,7 +149,16 @@ pub(crate) fn self_destruct(battle: &mut Battle, user: Position, data: &MoveData
 
 /// Number of hits (`move.multihit`). Showdown draws for ranged counts: 2-5
 /// hits from its Gen 5+ distribution, other ranges uniformly.
-pub(crate) fn hit_count(battle: &mut Battle, user: Position, data: &MoveData) -> u8 {
+pub(crate) fn hit_count(battle: &mut Battle, user: Position, move_id: MoveId, data: &MoveData) -> u8 {
+    let hits = draw_hit_count(battle, user, data);
+    let Some((min, max)) = data.multihit else { return hits };
+    // Loaded Dice: 4 or 5 of 2-5 hits, 4 to 10 of Population Bomb's 10.
+    let dice = super::items::has_item(battle, user, pikapro_data::gen9::items::LOADED_DICE);
+    let min = if dice && matches!((min, max), (2, 5) | (10, 10)) { 4 } else { min };
+    battle.number_named(hits, min, max, || Label::new(OutcomeKind::Hits).user(user).of_move(move_id))
+}
+
+fn draw_hit_count(battle: &mut Battle, user: Position, data: &MoveData) -> u8 {
     const TWO_TO_FIVE: [u8; 20] = [2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5];
     let hits = match data.multihit {
         None => 1,
@@ -231,7 +247,12 @@ pub(crate) fn multi_accuracy(
         _ => {}
     }
     // `randomChance(accuracy, 100)`: `random(100) < accuracy`.
-    battle.rng.random(100) * den < num
+    let lands = battle.rng.random(100) * den < num;
+    if battle.outcomes.is_none() {
+        return lands;
+    }
+    let label = Label::new(OutcomeKind::Hit).user(user).target(target).of_move(move_id).hit(hit);
+    battle.settle_chance(label, lands, num > 0, 99 * den >= num).0
 }
 
 /// Simple `basePowerCallback`s of multi-hit moves: Triple Axel and Triple

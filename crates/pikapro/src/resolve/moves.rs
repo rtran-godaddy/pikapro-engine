@@ -19,6 +19,7 @@ use super::{
 use crate::battle::Battle;
 use crate::event::{BattleEvent, MoveAttr, MoveFrom};
 use crate::format::Mechanics;
+use crate::outcome::{Decided, Label, OutcomeKind};
 use crate::state::{MoveResult, Position, Status, Volatiles};
 use crate::stats::modify;
 
@@ -812,7 +813,7 @@ fn move_hit_loop(
     data: &MoveData,
     spread: bool,
 ) -> bool {
-    let hits = effects::hit_count(battle, user, data);
+    let hits = effects::hit_count(battle, user, move_id, data);
     let mut total_damage = 0u32;
     // `targetsCopy` and `moveDamage`: the last `spreadMoveHit`'s targets
     // and damage, that hit's even if it failed on every target.
@@ -1294,7 +1295,7 @@ fn spread_move_hit(
     // `spreadMoveHit`'s `secondaries` step, after `selfDrops`.
     for &t in effect_targets.iter() {
         if primary.substitute.contains(&t) {
-            secondaries::substitute_secondaries(battle, user, data);
+            secondaries::substitute_secondaries(battle, t, user, data);
         } else {
             secondaries::secondaries(battle, &[t].into_iter().collect(), user, data);
         }
@@ -1647,11 +1648,21 @@ fn roll_damage_inner(
         None,
     );
     let crit_ratio = ratio.min(4) as usize;
-    let mut crit = power::will_crit(move_id) || (crit_ratio > 0 && battle.rng.chance(1, CRIT_MULT[crit_ratio]));
+    let will_crit = power::will_crit(move_id);
+    let mut crit = will_crit || (crit_ratio > 0 && battle.rng.chance(1, CRIT_MULT[crit_ratio]));
+    let label = |kind| Label::new(kind).user(pos).target(target).of_move(move_id).hit(hit);
+    let mut decided = Decided::default();
+    if battle.outcomes.is_some() {
+        let can_fail = !will_crit && (crit_ratio == 0 || CRIT_MULT[crit_ratio] > 1);
+        (crit, decided) = battle.settle_chance(label(OutcomeKind::Crit), crit, will_crit || crit_ratio > 0, can_fail);
+    }
     if crit {
         // `runEvent('CriticalHit', target, null, move)`: Battle Armor and
         // Shell Armor stop it.
         crit = events::run_check(battle, Event::CriticalHit, target, None, effect, Some(data)).is_truthy();
+        if !crit {
+            battle.outcome_had_no_effect(decided);
+        }
     }
     battle.move_state.hit_data_mut(target).crit = crit;
     // `runEvent('BasePower', source, target, move, basePower, true)`: the
@@ -1758,7 +1769,9 @@ fn roll_damage_inner(
         // Showdown truncates here rather than rounding.
         d = d * 3 / 2;
     }
-    d = d * (100 - battle.rng.random(16)) / 100;
+    let roll = 100 - battle.rng.random(16) as u8;
+    let roll = battle.number_named(roll, 85, 100, || label(OutcomeKind::Damage));
+    d = d * u32::from(roll) / 100;
     // STAB. Types changed by moves (Soak, Forest's Curse, Roost) count.
     // `if (type !== '???')`: neither Struggle nor a typeless Revelation
     // Dance (after Burn Up or Double Shock) gets STAB or a Stellar boost.

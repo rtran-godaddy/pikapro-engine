@@ -16,11 +16,12 @@
 //! followed by the effect's own `self` boosts, which is what this module
 //! does directly.
 
-use pikapro_data::{Event, MoveData, MoveId, Secondary};
+use pikapro_data::{Event, MoveData, MoveId, Secondary, StatusId};
 
 use super::targeting::Targets;
 use super::{boosts, conditions, events, manipulation, pledges, status, volatiles};
 use crate::battle::Battle;
+use crate::outcome::{Decided, Label, OutcomeKind};
 use crate::state::Position;
 
 /// Showdown's `selfDrops` for a move's primary `self` effects (`isSecondary`
@@ -39,7 +40,9 @@ pub(crate) fn self_drops(battle: &mut Battle, targets: &Targets, user: Position,
     for _ in targets.iter() {
         if data.self_boosts.is_some() {
             // `self.chance` (Diamond Storm) is not in the data.
-            if battle.rng.random(100) < super::power::self_chance(battle) {
+            let chance = super::power::self_chance(battle);
+            let name = || Label::new(OutcomeKind::Effect).effect("selfboost").user(user).of_move(move_id);
+            if battle.chance_named(chance, 100, name) {
                 self_hit(battle, user, move_id, data);
             }
             // (Parental Bond's `move.multihit = 2` is in `data` already.)
@@ -97,9 +100,13 @@ pub(crate) fn secondaries(battle: &mut Battle, targets: &Targets, user: Position
             if i < 8 && kept & (1 << i) == 0 {
                 continue;
             }
-            let roll = battle.rng.random(100);
-            if roll < chance(battle, user, secondary, own) {
-                secondary_hit(battle, t, user, secondary);
+            let mut comes_off = battle.rng.random(100) < chance(battle, user, secondary, own);
+            let mut decided = Decided::default();
+            if battle.outcomes.is_some() {
+                (comes_off, decided) = settle(battle, t, user, secondary, own, comes_off);
+            }
+            if comes_off && !secondary_hit(battle, t, user, secondary) {
+                battle.outcome_had_no_effect(decided);
             }
         }
     }
@@ -146,18 +153,58 @@ fn chance(battle: &Battle, user: Position, secondary: &Secondary, own: bool) -> 
     if own { pledges::secondary_chance(battle, user, chance, flinch) } else { chance }
 }
 
+/// The named result of a secondary's chance.
+#[cold]
+fn settle(
+    battle: &mut Battle,
+    target: Position,
+    user: Position,
+    secondary: &Secondary,
+    own: bool,
+    drawn: bool,
+) -> (bool, Decided) {
+    let effect = match secondary {
+        Secondary { status: Some(s), .. } => match s {
+            StatusId::Burn => "brn",
+            StatusId::Paralysis => "par",
+            StatusId::Sleep => "slp",
+            StatusId::Freeze => "frz",
+            StatusId::Poison => "psn",
+            StatusId::Toxic => "tox",
+        },
+        Secondary { volatile_status: Some(v), .. } => v,
+        Secondary { boosts: Some(_), .. } => "boost",
+        Secondary { self_boosts: Some(_), .. } => "selfboost",
+        _ => "other",
+    };
+    let label = Label {
+        move_id: battle.active_move.map(|(_, m)| m),
+        ..Label::new(OutcomeKind::Effect).effect(effect).user(user).target(target).hit(battle.move_state.hit_number)
+    };
+    let chance = chance(battle, user, secondary, own);
+    battle.settle_chance(label, drawn, chance > 0, chance < 100)
+}
+
 /// `secondaries` for a target whose substitute took the hit (Showdown's
 /// `null` target): no `ModifySecondaries` handler of the target runs, each
 /// secondary still rolls, and its nested `moveHit` has no target, so only
 /// its `self` boosts apply.
-pub(crate) fn substitute_secondaries(battle: &mut Battle, user: Position, data: &MoveData) {
+pub(crate) fn substitute_secondaries(battle: &mut Battle, target: Position, user: Position, data: &MoveData) {
     let extra = battle.move_state.added_flinch.then_some(&ADDED_FLINCH);
     for (secondary, own) in ordered(battle, data, extra) {
-        let roll = battle.rng.random(100);
-        if roll < chance(battle, user, secondary, own)
-            && let Some(b) = secondary.self_boosts
-        {
-            boosts::boost(battle, user, b, Some(user), true, true);
+        let mut comes_off = battle.rng.random(100) < chance(battle, user, secondary, own);
+        let mut decided = Decided::default();
+        if battle.outcomes.is_some() {
+            (comes_off, decided) = settle(battle, target, user, secondary, own, comes_off);
+        }
+        if !comes_off {
+            continue;
+        }
+        match secondary.self_boosts {
+            Some(b) => {
+                boosts::boost(battle, user, b, Some(user), true, true);
+            }
+            None => battle.outcome_had_no_effect(decided),
         }
     }
 }
@@ -176,18 +223,23 @@ pub(crate) const ADDED_FLINCH: Secondary = Secondary {
 
 /// `moveHit(target, source, move, secondary, true, false)`: the secondary's
 /// `runMoveEffects` on `target`, then its `self` boosts through `selfDrops`
-/// (with `isSecondary`, so no roll).
-fn secondary_hit(battle: &mut Battle, target: Position, user: Position, secondary: &Secondary) {
+/// (with `isSecondary`, so no roll). Returns whether any of it took hold
+/// (assumed of an `onHit` and of a secondary with no effects here).
+fn secondary_hit(battle: &mut Battle, target: Position, user: Position, secondary: &Secondary) -> bool {
+    let Secondary { status, volatile_status, boosts, self_boosts, unmodelled, .. } = secondary;
+    // (Without effects of its own, as Stone Axe's, they are the move's.)
+    let nothing = status.is_none() && volatile_status.is_none() && boosts.is_none() && self_boosts.is_none();
+    let mut worked = nothing || !unmodelled.is_empty();
     // A target knocked out by this hit is still passed in: `boost`,
     // `trySetStatus` and `addVolatile` each fail on a Pokémon at 0 HP.
     if let Some(b) = secondary.boosts {
-        boosts::boost(battle, target, b, Some(user), true, false);
+        worked |= boosts::boost(battle, target, b, Some(user), true, false);
     }
     if let Some(s) = secondary.status {
-        status::try_set_status(battle, target, s, Some(user), true);
+        worked |= status::try_set_status(battle, target, s, Some(user), true);
     }
     if let Some(v) = secondary.volatile_status {
-        volatiles::add_volatile(battle, target, v, Some(user), true);
+        worked |= volatiles::add_volatile(battle, target, v, Some(user), true) == Some(true);
     }
     // The secondary's `onHit` (Spirit Shackle, Throat Chop).
     if !secondary.unmodelled.is_empty() {
@@ -196,12 +248,13 @@ fn secondary_hit(battle: &mut Battle, target: Position, user: Position, secondar
     // Showdown skips `selfDrops` when the secondary's other effects all
     // failed; no Gen 9 secondary has both `self` and other effects.
     if let Some(b) = secondary.self_boosts {
-        boosts::boost(battle, user, b, Some(user), true, true);
+        worked |= boosts::boost(battle, user, b, Some(user), true, true);
     }
     // The secondary's `onHit` (Tri Attack, Dire Claw, ...).
     if !secondary.unmodelled.is_empty() {
         super::manipulation::secondary_on_hit(battle, target, user);
     }
+    worked
 }
 
 #[cfg(test)]

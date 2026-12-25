@@ -41,6 +41,7 @@ use super::{
 };
 use crate::battle::Battle;
 use crate::event::{Actor, BattleEvent};
+use crate::outcome::{Label, OutcomeKind};
 use crate::state::{
     DamagedBy, FutureMove, MAX_ACTIVE, PokemonState, Position, SideId, SlotCondition, Status, Volatiles, Weather,
 };
@@ -515,6 +516,9 @@ pub(crate) fn add_volatile(battle: &mut Battle, target: Position, id: &str) -> O
         // `onStart`: the true duration is drawn; the move is the one
         // being used (`effect.id`).
         let true_duration = battle.rng.random_range(2, 4) as u8;
+        let true_duration = battle.number_named(true_duration, 2, 3, || {
+            Label::new(OutcomeKind::Turns).effect("lockedmove").user(target).target(target)
+        });
         let move_id = battle.active_move.map_or(ids::OUTRAGE, |(_, m)| m);
         let c = &mut mon_mut(battle, target).volatile_counters;
         c.locked_move = 2;
@@ -1373,7 +1377,8 @@ fn future_move_hit(battle: &mut Battle, target: Position, fm: FutureMove) {
             }
             _ => None,
         };
-        if acc.is_some_and(|acc| !battle.rng.chance(acc, 100)) {
+        let label = || Label::new(OutcomeKind::Hit).target(target).of_move(fm.move_id).hit(1);
+        if acc.is_some_and(|acc| !battle.chance_named(acc, 100, label)) {
             battle.attr_last_move(crate::event::MoveAttr::Miss);
             battle.emit(BattleEvent::Miss { user: source_actor, target: target_actor });
             return;

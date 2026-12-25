@@ -4,6 +4,15 @@ Changes to the Rust crates. Before 1.0, a minor version may break the
 API, and breaking changes are listed under "Changed (breaking)". The Python
 package has its own [changelog](crates/pikapro-py/CHANGELOG.md).
 
+## Unreleased
+
+### Added
+
+- Named outcomes (prototype): `Battle::set_outcomes`, `outcome_report`, `record_outcomes` and
+  `recorded_outcomes`
+  choose the result of hits, critical hits, damage rolls, chances, speed
+  ties, durations and numbers of hits. Everything else stays random.
+
 ## 0.3.0 (2026-12-02)
 
 ### Changed (breaking)

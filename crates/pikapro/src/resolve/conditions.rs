@@ -48,12 +48,12 @@ use pikapro_data::{MoveCategory, MoveData, MoveFlags, MoveId, MoveTarget, StatBo
 
 use super::handlers::{Callback, Handler, HandlerFn, Handlers, Holder, sub_order};
 use super::manipulation::has_type;
-use super::queue::speed_sort;
 use super::targeting::Targets;
 use super::{HealSource, actor, apply_heal, boosts, direct_damage, field, moves, status, switching, volatiles};
 use crate::battle::Battle;
 use crate::event::{Actor, BattleEvent, FailNote, VolatileEffect};
 use crate::format::Mechanics;
+use crate::outcome::{Label, OutcomeKind, chance_of};
 use crate::state::{PokemonState, Position, PseudoWeather, SideId, Status, VolatileCounters, Volatiles};
 use crate::team::Gender;
 
@@ -228,7 +228,12 @@ pub(crate) fn start(
             // `durationCallback`: Grip Claw makes it 8 turns.
             let duration = match super::items::held::binding_duration(battle, source) {
                 Some(d) => d,
-                None => battle.rng.random_range(5, 7) as u8,
+                None => {
+                    let turns = battle.rng.random_range(5, 7) as u8;
+                    battle.number_named(turns, 5, 6, || {
+                        Label::new(OutcomeKind::Turns).effect("partiallytrapped").user(source).target(target)
+                    })
+                }
             };
             let (a, of) = (actor(battle, target), actor(battle, source));
             let effect = VolatileEffect::PartiallyTrapped(m);
@@ -1214,7 +1219,7 @@ pub(crate) fn modify_move_event(
     if handlers.is_empty() {
         return true;
     }
-    speed_sort(&mut handlers, &mut battle.rng, Handler::compare);
+    super::handlers::sort_handlers(battle, &mut handlers);
     let effect = super::events::Effect::Move(move_id);
     let mut ev = super::events::EventCtx::new(
         event,
@@ -1324,7 +1329,7 @@ fn attract_before_move(battle: &mut Battle, handler: &Handler) -> bool {
     }
     let (actor, of) = (actor(battle, pos), actor_of(battle, mon(battle, pos).volatile_counters.attract_by));
     battle.emit(BattleEvent::EffectActivate { actor, effect: VolatileEffect::Attract, of: Some(of) });
-    if battle.rng.chance(1, 2) {
+    if battle.chance_named(1, 2, || chance_of("infatuated", pos)) {
         return cant(battle, pos, VolatileEffect::Attract, None);
     }
     true
@@ -1691,7 +1696,7 @@ pub(crate) fn trap_pokemon_event(battle: &mut Battle, pos: Position) {
     // `onFoeTrapPokemon`; Shed Shell), sorted with them.
     let target = super::events::Target::Pokemon(pos);
     super::events::collect_into(battle, pikapro_data::Event::TrapPokemon, target, None, &mut handlers);
-    speed_sort(&mut handlers, &mut battle.rng, Handler::compare);
+    super::handlers::sort_handlers(battle, &mut handlers);
     if battle.state.field.fairy_lock_turns > 0 {
         field::set_pseudo_targeted(battle, PseudoWeather::FairyLock);
     }

@@ -5,6 +5,15 @@ break the API, and breaking changes are listed under "Changed (breaking)",
 with what to do. The Rust
 crates have their own [changelog](../../CHANGELOG.md).
 
+## Unreleased
+
+### Added
+
+- Named outcomes (prototype): `Battle.set_outcomes`, `outcome_report`, `record_outcomes`,
+  `recorded_outcomes` and `fork(outcomes=...)`
+  choose the result of hits, critical hits, damage rolls, chances, speed
+  ties, durations and numbers of hits. Everything else stays random.
+
 ## 0.3.0 (2026-12-02)
 
 ### Changed (breaking)

@@ -220,7 +220,7 @@ pub(crate) fn swap_event(battle: &mut Battle, pos: Position) {
     for h in handlers.iter_mut() {
         h.effect_order = SWAP;
     }
-    queue::speed_sort(&mut handlers, &mut battle.rng, Handler::compare);
+    super::handlers::sort_handlers(battle, &mut handlers);
     for h in handlers.iter() {
         let condition = if h.arg == SlotCondition::LunarDance as u8 {
             SlotCondition::LunarDance

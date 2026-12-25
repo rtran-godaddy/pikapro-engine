@@ -29,23 +29,27 @@ class Battle(format, teams, seed=None, *, log=True, players=None)
     event_count: attribute
     events(self, /, start=0)
     forfeit(self, /, side)
-    fork(self, /, seed=None)
+    fork(self, /, seed=None, outcomes=None)
     format: attribute
     header(self, /)
     legal_actions(self, /, side)
     legal_choices(self, /, side)
     log(self, /, perspective=None, start=0)
     open_team_sheets(self, /)
+    outcome_report(self, /)
     over: attribute
     parse_choice(self, /, side, choice)
     players: attribute
     raw_log(self, /, start=0)
+    record_outcomes(self, /, on=True)
+    recorded_outcomes(self, /)
     regulation: attribute
     request(self, /, side)
     request_json(self, /, side)
     request_kind(self, /, side)
     result: attribute
     seed: attribute
+    set_outcomes(self, /, outcomes)
     slot_actions(self, /, side)
     slot_mask(self, /, side)
     space: attribute

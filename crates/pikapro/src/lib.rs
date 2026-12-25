@@ -78,6 +78,7 @@
 //! | [`format`](mod@format) | [`Format`] / ruleset: game type, clauses, gimmicks, level rules |
 //! | [`team`]      | Team *input* ([`PokemonSet`], [`Team`]) and validation |
 //! | [`rng`]       | [`BattleRng`]: the only source of randomness |
+//! | [`outcome`]   | Chosen results for some of the random draws |
 //! | [`event`]     | Structured [`BattleEvent`] log (rendered to text by `pikapro-protocol`) |
 //! | [`result`]    | [`BattleResult`] |
 //! | [`stats`]     | Stat formulas: stats from a set, stages, 4096-based modifiers |
@@ -95,6 +96,7 @@ pub mod choice;
 pub mod event;
 pub mod format;
 pub mod legal;
+pub mod outcome;
 pub mod request;
 pub(crate) mod resolve;
 pub mod result;
@@ -113,6 +115,7 @@ pub use choice::{Choice, ChoiceError, SlotAction, Target, TeamOrder};
 pub use event::{BattleEvent, EventLog};
 pub use format::{Clauses, Format, GameType, Gimmick, Gimmicks, LevelRule, Mechanics, StatSystem, TeamPreview};
 pub use legal::LegalActions;
+pub use outcome::{OutcomeKind, OutcomeName, OutcomeReport, OutcomeStatus, OutcomeValue};
 pub use pikapro_data::{Regulation, RegulationFormatKind};
 pub use request::Request;
 pub use result::{BattleResult, EndReason};

@@ -18,6 +18,7 @@ use pikapro_data::{Event, EventPrefix, ItemId, MoveCategory, MoveFlags, MoveId, 
 use super::{has_item, holder_of};
 use crate::battle::Battle;
 use crate::event::{BattleEvent, Cause, EffectName, LineArg};
+use crate::outcome::chance_of;
 use crate::resolve::events::{self, Condition, Effect, EventCtx, Relay, Spec, Target};
 use crate::resolve::handlers::Handler;
 use crate::resolve::manipulation::has_type;
@@ -363,7 +364,7 @@ pub(super) fn run(battle: &mut Battle, ev: &mut EventCtx<'_>, holder: Position, 
             {
                 return None;
             }
-            if ev.value() <= 0 && battle.rng.chance(1, 5) {
+            if ev.value() <= 0 && battle.chance_named(1, 5, || chance_of("quickclaw", holder)) {
                 let actor = actor(battle, holder);
                 let effect = EffectName::Item(item);
                 battle.emit(BattleEvent::ActivateEffect { actor, effect, args: [None, None], of: None });
@@ -377,7 +378,8 @@ pub(super) fn run(battle: &mut Battle, ev: &mut EventCtx<'_>, holder: Position, 
         // any damage, to survive a move's hit at 1 HP.
         (i::FOCUS_BAND, Event::Damage, On) => {
             let hp = mon(battle, holder)?.hp as i32;
-            if battle.rng.chance(1, 10) && ev.value() >= hp && ev.effect.is_move() {
+            if battle.chance_named(1, 10, || chance_of("focusband", holder)) && ev.value() >= hp && ev.effect.is_move()
+            {
                 let actor = actor(battle, holder);
                 let effect = EffectName::Item(item);
                 battle.emit(BattleEvent::ActivateEffect { actor, effect, args: [None, None], of: None });

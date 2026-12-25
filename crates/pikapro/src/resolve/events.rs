@@ -56,7 +56,6 @@ use pikapro_data::{
 };
 
 use super::handlers::{Handler, HandlerFn, Holder, sub_order, vol};
-use super::queue::speed_sort;
 use super::{abilities, conditions, field, items, manipulation, multiturn, order, status};
 use crate::battle::Battle;
 use crate::format::Mechanics;
@@ -1193,7 +1192,7 @@ fn run_located(battle: &mut Battle, ev: &mut EventCtx<'_>, own: Option<Spec>, at
     if matches!(ev.event, Event::TryHit | Event::DamagingHit | Event::Invulnerability) {
         sort_left_to_right(&mut list);
     } else {
-        speed_sort(&mut list, &mut battle.rng, Handler::compare);
+        super::handlers::sort_handlers(battle, &mut list);
     }
     run_handlers(battle, ev, &list, Exit::Falsy);
     ev.relay
@@ -1251,7 +1250,7 @@ pub(crate) fn each_event_run(battle: &mut Battle, event: Event, effect: Effect, 
 #[cold]
 #[inline(never)]
 fn each_event_revived(battle: &mut Battle, event: Event, effect: Effect, order: &mut [(Position, i32)]) {
-    super::queue::speed_sort_by_speed(order, &mut battle.rng);
+    super::queue::sort_active(battle, order);
     for &(pos, _) in order.iter() {
         let mut ev = EventCtx::new(event, Target::Pokemon(pos), None, effect, Relay::True);
         run_event(battle, &mut ev, None);
@@ -1271,7 +1270,7 @@ fn each_event_handlers(
     relevant: u8,
 ) {
     let active = battle.format.active_per_side();
-    super::queue::speed_sort_by_speed(order, &mut battle.rng);
+    super::queue::sort_active(battle, order);
     let mut calls = battle.handler_calls;
     // `relevant` holds until a handler runs.
     let mut first = true;
@@ -1579,7 +1578,7 @@ fn run_event_multi_unfiltered(
         if matches!(event, Event::TryHit | Event::DamagingHit | Event::Invulnerability) {
             sort_left_to_right(&mut list);
         } else {
-            speed_sort(&mut list, &mut battle.rng, Handler::compare);
+            super::handlers::sort_handlers(battle, &mut list);
         }
     }
     let mut ev = EventCtx::new(event, first, source, effect, Relay::True);

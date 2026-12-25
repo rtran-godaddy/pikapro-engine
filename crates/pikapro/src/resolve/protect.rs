@@ -28,6 +28,7 @@ use super::targeting::Targets;
 use super::{DamageSource, actor, apply_damage, boosts, field, status};
 use crate::battle::Battle;
 use crate::event::BattleEvent;
+use crate::outcome::chance_of;
 use crate::state::{Position, SideId, Volatiles};
 
 /// Every protection volatile.
@@ -83,7 +84,7 @@ pub(crate) fn stall_move(battle: &mut Battle, pos: Position) -> bool {
         return true;
     }
     let denominator = 3u32.pow(mon.protect_counter.min(6) as u32);
-    let success = battle.rng.chance(1, denominator);
+    let success = battle.chance_named(1, denominator, || chance_of("protect", pos));
     if !success {
         let m = battle.state.at_mut(pos).expect("checked above");
         m.stall_turns = 0;
