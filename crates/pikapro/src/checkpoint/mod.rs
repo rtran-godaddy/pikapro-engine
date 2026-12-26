@@ -29,7 +29,8 @@
 //! A [`Format`](crate::Format) with its own id, dex or list of banned trapping
 //! abilities, one that changes a preset's mechanics, game type or stat system,
 //! or one whose team preview brings fewer Pokémon than are active, can be
-//! saved but not restored.
+//! saved but not restored. So can a battle given an outcome name whose
+//! position has a slot of 6 or more.
 //!
 //! Checkpoints contain both sides' full hidden
 //! information (unrevealed sets, bench HP/PP, RNG state).

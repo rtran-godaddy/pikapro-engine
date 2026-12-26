@@ -11,7 +11,7 @@ use pikapro_data::{
 };
 
 use super::CheckpointError;
-use super::codec::{Decoder, Encoder};
+use super::codec::{Decoder, Encoder, prealloc};
 use super::event::{decode_event_log, encode_event_log};
 use crate::battle::Battle;
 use crate::choice::{Choice, SlotAction, Target, TeamOrder};
@@ -35,15 +35,11 @@ use crate::state::{
 use crate::team::Gender;
 use crate::util::StackVec;
 
-/// Upper bound on RNG trace entries or outcome records in a checkpoint.
-const MAX_TRACE_ENTRIES: usize = 1_000_000;
 /// No Pokémon's stat comes near this (level 100 stats stay under 1,000).
 const MAX_STAT: u16 = 2047;
 /// Headroom left in the engine's running order counters, which count up to
 /// their integer type's limit at most once per turn limit of play.
 const MAX_ORDER: u16 = u16::MAX / 2;
-const MAX_OUTCOME_NAMES: usize = 65_536;
-const MAX_OUTCOME_RECORDS: usize = 1_000_000;
 
 // ---------------------------------------------------------------------------
 // Primitive / dex-checked codecs.
@@ -855,12 +851,12 @@ fn decode_rng(dec: &mut Decoder<'_>) -> Result<BattleRng, CheckpointError> {
         _ => return Err(CheckpointError::InvalidData("invalid RNG backend")),
     };
     let trace = dec.read_opt(|dec| {
-        let len = dec.read_len(MAX_TRACE_ENTRIES)?;
+        let len = dec.read_var_u32()? as usize;
         // Each entry is 8 bytes; ensure we never allocate beyond remaining input.
         if len > dec.remaining() / 8 {
             return Err(CheckpointError::Truncated);
         }
-        let mut v = Vec::with_capacity(len);
+        let mut v = Vec::with_capacity(prealloc(len));
         for _ in 0..len {
             v.push((dec.read_u32()?, dec.read_u32()?));
         }
@@ -3034,7 +3030,7 @@ fn decode_outcome_value(dec: &mut Decoder<'_>) -> Result<OutcomeValue, Checkpoin
             }
             let mut ord = StackVec::new();
             for _ in 0..len {
-                ord.push(decode_position(dec)?);
+                ord.push(decode_outcome_position(dec)?);
             }
             Ok(OutcomeValue::Order(ord))
         }
@@ -3149,12 +3145,12 @@ fn encode_outcomes(enc: &mut Encoder, o: &Outcomes) {
 }
 
 fn decode_outcomes(dec: &mut Decoder<'_>, dex: &Dex) -> Result<Outcomes, CheckpointError> {
-    let names_len = dec.read_len(MAX_OUTCOME_NAMES)?;
+    let names_len = dec.read_var_u32()? as usize;
     // Minimum encoded size per Named entry is > 16 bytes.
     if names_len > dec.remaining() / 16 {
         return Err(CheckpointError::Truncated);
     }
-    let mut names = Vec::with_capacity(names_len);
+    let mut names = Vec::with_capacity(prealloc(names_len));
     for _ in 0..names_len {
         let kind = decode_outcome_kind(dec)?;
         let user = dec.read_opt(decode_outcome_position)?;
@@ -3180,11 +3176,11 @@ fn decode_outcomes(dec: &mut Decoder<'_>, dex: &Dex) -> Result<Outcomes, Checkpo
         });
     }
     let record = dec.read_opt(|dec| {
-        let len = dec.read_len(MAX_OUTCOME_RECORDS)?;
+        let len = dec.read_var_u32()? as usize;
         if len > dec.remaining() / 8 {
             return Err(CheckpointError::Truncated);
         }
-        let mut v = Vec::with_capacity(len);
+        let mut v = Vec::with_capacity(prealloc(len));
         for _ in 0..len {
             let turn = dec.read_u16()?;
             let kind = decode_outcome_kind(dec)?;

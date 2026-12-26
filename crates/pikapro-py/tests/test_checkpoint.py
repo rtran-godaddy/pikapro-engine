@@ -500,3 +500,20 @@ def test_recorded_draw_by_a_benched_pokemon():
 
     r = Battle.from_checkpoint(b.checkpoint())
     assert r.recorded_outcomes() == b.recorded_outcomes()
+
+
+def test_long_names_and_many_outcomes_restore():
+    # Nothing the engine accepts is too long to restore.
+    nickname = "n" * 70_000
+    team = nickname + "|Pikachu|||Tackle|||||||"
+    b = Battle("gen9singles", [team, team], seed=1, players=["x" * 70_000, "y"])
+    name = {"kind": "effect", "turn": 1, "value": True}
+    b.set_outcomes([{**name, "effect": "e" * 70_000}] + [name] * 70_000)
+
+    r = Battle.from_checkpoint(b.checkpoint())
+    assert r.players == b.players
+    assert r.teams(packed=True) == b.teams(packed=True)
+    assert r.request_json(0) == b.request_json(0)
+    assert r.log("p1") == b.log("p1")
+    assert r.outcome_report() == b.outcome_report()
+    assert r.checkpoint() == b.checkpoint()

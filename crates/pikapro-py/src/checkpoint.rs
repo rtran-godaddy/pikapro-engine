@@ -20,8 +20,6 @@ use pikapro_view::{OwnTeam, TeamMon};
 use crate::game::{Game, RequestChanges};
 use crate::space::ActionSpace;
 
-const MAX_STR_LEN: usize = 16 * 1024;
-
 // ---------------------------------------------------------------------------
 // Minimal local encoder/decoder for the Game wrapper suffix.
 
@@ -40,11 +38,14 @@ impl Enc {
     fn u16(&mut self, v: u16) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
     fn bytes(&mut self, b: &[u8]) {
         self.0.extend_from_slice(b);
     }
     fn str(&mut self, s: &str) {
-        self.u16(s.len().min(u16::MAX as usize) as u16);
+        self.u32(u32::try_from(s.len()).expect("a name under 4 GiB"));
         self.bytes(s.as_bytes());
     }
     fn opt<T>(&mut self, opt: Option<T>, f: impl FnOnce(&mut Self, T)) {
@@ -90,11 +91,14 @@ impl<'a> Dec<'a> {
         let b = self.exact(2)?;
         Ok(u16::from_le_bytes([b[0], b[1]]))
     }
+    fn u32(&mut self) -> Result<u32, CheckpointError> {
+        let b = self.exact(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+    /// A string of any length the input holds, which is all that bounds what
+    /// is copied out of it.
     fn str(&mut self) -> Result<String, CheckpointError> {
-        let len = self.u16()? as usize;
-        if len > MAX_STR_LEN {
-            return Err(CheckpointError::InvalidData("string too long in wrapper"));
-        }
+        let len = self.u32()? as usize;
         let b = self.exact(len)?;
         core::str::from_utf8(b)
             .map(str::to_string)

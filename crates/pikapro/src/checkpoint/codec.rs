@@ -14,8 +14,14 @@ const PREFIX_LEN: usize = 4 + 1 + 2 + 4;
 /// Trailing CRC-32 length.
 const CHECKSUM_LEN: usize = 4;
 
-/// Maximum string length accepted in a checkpoint (guards against huge allocations).
-const MAX_STR_LEN: usize = 64 * 1024;
+/// The most elements a decoder reserves room for before it has read them.
+const MAX_PREALLOC: usize = 4096;
+
+/// How much to reserve for a list that says it has `len` elements: a longer
+/// one grows as its elements decode.
+pub(crate) fn prealloc(len: usize) -> usize {
+    len.min(MAX_PREALLOC)
+}
 
 // ---------------------------------------------------------------------------
 // CRC-32 (IEEE 802.3, polynomial 0xEDB8_8320).
@@ -347,18 +353,11 @@ impl<'a> Decoder<'a> {
         Err(CheckpointError::InvalidData("varint too long"))
     }
 
-    #[inline]
-    pub(crate) fn read_len(&mut self, max: usize) -> Result<usize, CheckpointError> {
-        let n = self.read_var_u32()? as usize;
-        if n > max {
-            return Err(CheckpointError::InvalidData("collection length exceeds limit"));
-        }
-        Ok(n)
-    }
-
+    /// A string of any length the input holds: nothing is allocated for it,
+    /// so the input is its only bound.
     #[inline]
     pub(crate) fn read_str(&mut self) -> Result<&'a str, CheckpointError> {
-        let len = self.read_len(MAX_STR_LEN)?;
+        let len = self.read_var_u32()? as usize;
         let bytes = self.read_exact(len)?;
         core::str::from_utf8(bytes).map_err(|_| CheckpointError::InvalidData("invalid UTF-8 string"))
     }

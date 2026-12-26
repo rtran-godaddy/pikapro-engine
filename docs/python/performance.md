@@ -181,18 +181,18 @@ figures below use.
 
 | format | stage | `log` | size (median / max) | save (median / max) | restore (median / max) |
 |---|---|---|---|---|---|
-| `championsvgc` | early | `True` | 5,227 B / 5,227 B | 17.0 µs / 26.9 µs | 31.3 µs / 56.5 µs |
-| `championsvgc` | middle | `True` | 5,257 B / 8,581 B | 20.6 µs / 44.9 µs | 38.0 µs / 79.0 µs |
-| `championsvgc` | late | `True` | 6,216 B / 12,163 B | 25.9 µs / 65.2 µs | 45.4 µs / 107.9 µs |
-| `championsvgc` | early | `False` | 5,148 B / 5,148 B | 16.7 µs / 25.2 µs | 30.6 µs / 49.8 µs |
-| `championsvgc` | middle | `False` | 3,944 B / 4,012 B | 13.0 µs / 19.5 µs | 27.0 µs / 47.4 µs |
-| `championsvgc` | late | `False` | 3,950 B / 3,977 B | 13.0 µs / 16.8 µs | 25.6 µs / 41.2 µs |
-| `gen9ou` | early | `True` | 5,299 B / 5,299 B | 17.2 µs / 28.8 µs | 26.6 µs / 40.7 µs |
-| `gen9ou` | middle | `True` | 8,033 B / 12,832 B | 31.1 µs / 67.4 µs | 46.7 µs / 101.2 µs |
-| `gen9ou` | late | `True` | 10,684 B / 20,573 B | 44.1 µs / 109.5 µs | 66.8 µs / 167.7 µs |
-| `gen9ou` | early | `False` | 5,221 B / 5,221 B | 16.9 µs / 21.6 µs | 25.9 µs / 46.0 µs |
-| `gen9ou` | middle | `False` | 5,250 B / 5,317 B | 17.0 µs / 24.1 µs | 26.5 µs / 41.2 µs |
-| `gen9ou` | late | `False` | 5,289 B / 5,314 B | 17.1 µs / 22.6 µs | 26.3 µs / 45.0 µs |
+| `championsvgc` | early | `True` | 5,279 B / 5,279 B | 17.0 µs / 26.9 µs | 31.3 µs / 56.5 µs |
+| `championsvgc` | middle | `True` | 5,309 B / 8,633 B | 20.6 µs / 44.9 µs | 38.0 µs / 79.0 µs |
+| `championsvgc` | late | `True` | 6,268 B / 12,215 B | 25.9 µs / 65.2 µs | 45.4 µs / 107.9 µs |
+| `championsvgc` | early | `False` | 5,200 B / 5,200 B | 16.7 µs / 25.2 µs | 30.6 µs / 49.8 µs |
+| `championsvgc` | middle | `False` | 3,996 B / 4,064 B | 13.0 µs / 19.5 µs | 27.0 µs / 47.4 µs |
+| `championsvgc` | late | `False` | 4,002 B / 4,029 B | 13.0 µs / 16.8 µs | 25.6 µs / 41.2 µs |
+| `gen9ou` | early | `True` | 5,351 B / 5,351 B | 17.2 µs / 28.8 µs | 26.6 µs / 40.7 µs |
+| `gen9ou` | middle | `True` | 8,085 B / 12,884 B | 31.1 µs / 67.4 µs | 46.7 µs / 101.2 µs |
+| `gen9ou` | late | `True` | 10,736 B / 20,625 B | 44.1 µs / 109.5 µs | 66.8 µs / 167.7 µs |
+| `gen9ou` | early | `False` | 5,273 B / 5,273 B | 16.9 µs / 21.6 µs | 25.9 µs / 46.0 µs |
+| `gen9ou` | middle | `False` | 5,302 B / 5,369 B | 17.0 µs / 24.1 µs | 26.5 µs / 41.2 µs |
+| `gen9ou` | late | `False` | 5,341 B / 5,366 B | 17.1 µs / 22.6 µs | 26.3 µs / 45.0 µs |
 
 With `log=True` the size and times grow with the event log.
 

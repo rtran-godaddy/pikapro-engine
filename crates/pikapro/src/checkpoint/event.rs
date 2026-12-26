@@ -4,7 +4,7 @@
 use pikapro_data::Dex;
 
 use super::CheckpointError;
-use super::codec::{Decoder, Encoder};
+use super::codec::{Decoder, Encoder, prealloc};
 use super::state::{
     decode_ability_id, decode_boost_id, decode_gender, decode_item_id, decode_move_category, decode_move_id,
     decode_position, decode_side_condition, decode_side_id, decode_species_id, decode_status, decode_terrain,
@@ -18,9 +18,6 @@ use crate::event::{
     Volatile, VolatileEffect,
 };
 use crate::state::{MAX_ACTIVE, MAX_TEAM, Position};
-
-/// Upper bound on events in a checkpoint (guards against huge allocations).
-const MAX_EVENTS: usize = 2_000_000;
 
 fn intern_event_text(s: &str) -> Result<&'static str, CheckpointError> {
     const KNOWN: &[&str] = &[
@@ -2039,7 +2036,7 @@ pub(crate) fn encode_event_log(enc: &mut Encoder, log: &EventLog) {
 pub(crate) fn decode_event_log(dec: &mut Decoder<'_>, dex: &Dex) -> Result<EventLog, CheckpointError> {
     let enabled = dec.read_bool()?;
     let sent = dec.read_u32()?;
-    let len = dec.read_len(MAX_EVENTS)?;
+    let len = dec.read_var_u32()? as usize;
     // Each event takes at least 1 byte (its tag).
     if len > dec.remaining() {
         return Err(CheckpointError::Truncated);
@@ -2047,7 +2044,7 @@ pub(crate) fn decode_event_log(dec: &mut Decoder<'_>, dex: &Dex) -> Result<Event
     if (sent as usize) > len {
         return Err(CheckpointError::InvalidData("EventLog sent exceeds event count"));
     }
-    let mut events = Vec::with_capacity(len);
+    let mut events = Vec::with_capacity(prealloc(len));
     for _ in 0..len {
         events.push(decode_event(dec, dex)?);
     }
