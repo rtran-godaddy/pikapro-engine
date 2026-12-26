@@ -513,3 +513,36 @@ fn a_preview_bringing_fewer_than_the_active_slots_is_refused() {
         CheckpointError::InvalidData("TeamPreview::Pick brings too few")
     );
 }
+
+/// Revival Blessing leaves a fainted ally standing again in an empty active
+/// slot, which restoring must accept at every step.
+#[test]
+fn restoring_through_revival_blessing_never_diverges() {
+    let format = Format::gen9_doubles();
+    let team = Team::new(vec![
+        PokemonSet::new(s::PAWMOT).with_moves(&[m::REVIVAL_BLESSING, m::TACKLE]),
+        PokemonSet::new(s::PAWMOT).with_moves(&[m::REVIVAL_BLESSING, m::TACKLE, m::U_TURN]),
+        PokemonSet::new(s::DRAGAPULT).with_moves(&[m::EXPLOSION, m::U_TURN]),
+        PokemonSet::new(s::DRAGAPULT).with_moves(&[m::EXPLOSION, m::DRACO_METEOR]),
+    ]);
+    for seed in 0..300u64 {
+        let options = BattleOptions::new(Seed::fast(seed));
+        let mut orig = Battle::new(format.clone(), [team.clone(), team.clone()], options).unwrap();
+        let mut chained = orig.clone();
+        let mut policy = BattleRng::new(Seed::fast(5_000 + seed));
+        while !orig.is_over() {
+            for side in SideId::BOTH {
+                let legal = *orig.legal_actions(side);
+                if legal.is_waiting() || orig.is_over() {
+                    continue;
+                }
+                let choice = legal.sample(&mut policy);
+                orig.submit(side, choice).unwrap();
+                chained.submit(side, choice).unwrap();
+                chained = Battle::from_checkpoint(&chained.checkpoint())
+                    .unwrap_or_else(|e| panic!("seed {seed} turn {}: {e}", orig.turn()));
+                assert_same_snapshot(&orig, &chained, &format!("revival seed {seed}"));
+            }
+        }
+    }
+}
