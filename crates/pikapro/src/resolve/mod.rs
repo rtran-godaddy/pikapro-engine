@@ -41,6 +41,7 @@ mod volatiles;
 
 // The damage formula's callbacks.
 mod power;
+pub(crate) use power::shell_side_arm_damage;
 
 // Multi-turn moves.
 mod multiturn;

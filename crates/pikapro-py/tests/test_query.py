@@ -1327,6 +1327,21 @@ def test_hit_counts_and_stops_drawn_without_a_name():
     assert reason(maushold, bird, "Double Kick", blast) == "earlier_action"
 
 
+def test_shell_side_arm_category_tie_is_refused():
+    def slowbro(evs: str) -> str:
+        return f"Slowbro-Galar\nAbility: Own Tempo\nLevel: 50\nEVs: {evs}\nSerious Nature\n- Shell Side Arm\n"
+
+    mew = solo("Mew", "Fluffy", "Splash")
+    hit = [(0, "p1a", "Shell Side Arm", "p2a", False)]
+    tied = make_battle("gen9singles", slowbro("4 Atk / 4 SpA"), mew)
+    out = pikapro.query_hits(tied.format, *tied.arrays(), None, hit)
+    assert out["status"] == ["unsupported"] and out["reason"] == ["category_tie"]
+    assert np.all(out["damage"] == 0)
+    for evs in ("252 Atk", "252 SpA"):
+        battle = make_battle("gen9singles", slowbro(evs), mew)
+        rolls_match_forks(battle, "Shell Side Arm", extra_from_battle(battle))
+
+
 def test_round_trip_order_1000_turns():
     """Rebuilds midgame boards from `arrays()` + `extra` and matches the order
     the engine then plays for at least 1,000 turns. The keys and tie groups are

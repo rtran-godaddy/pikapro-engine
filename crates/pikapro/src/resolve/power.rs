@@ -292,14 +292,7 @@ fn on_modify_move(battle: &mut Battle, user: Position, move_id: MoveId, data: &m
         }
         ids::SHELL_SIDE_ARM => {
             let Some(t) = target else { return };
-            // `getStat(stat, false, true)`: boosted, unmodified (under
-            // Wonder Room a defence takes the other one's stage).
-            let stat = |battle: &mut Battle, pos, s| super::events::get_stat(battle, pos, s, false, true);
-            let base = (2 * m.level as u32 / 5 + 2) * 90;
-            let (atk, spa) = (stat(battle, user, Stat::Atk), stat(battle, user, Stat::SpA));
-            let (def, spd) = (stat(battle, t, Stat::Def), stat(battle, t, Stat::SpD));
-            let physical = base * atk / def.max(1) / 50;
-            let special = base * spa / spd.max(1) / 50;
+            let (physical, special) = shell_side_arm_damage(battle, user, t);
             if physical > special || (physical == special && battle.rng.chance(1, 2)) {
                 data.category = MoveCategory::Physical;
                 data.flags = data.flags | MoveFlags::CONTACT;
@@ -307,6 +300,19 @@ fn on_modify_move(battle: &mut Battle, user: Position, move_id: MoveId, data: &m
         }
         _ => {}
     }
+}
+
+/// Shell Side Arm's estimates of its damage to `target` as a physical and as
+/// a special move. It takes the larger, and tosses a coin when they tie.
+pub(crate) fn shell_side_arm_damage(battle: &mut Battle, user: Position, target: Position) -> (u32, u32) {
+    let level = battle.state.at(user).map_or(0, |m| m.level);
+    // `getStat(stat, false, true)`: boosted, unmodified (under Wonder Room a
+    // defence takes the other one's stage).
+    let stat = |battle: &mut Battle, pos, s| super::events::get_stat(battle, pos, s, false, true);
+    let base = (2 * level as u32 / 5 + 2) * 90;
+    let (atk, spa) = (stat(battle, user, Stat::Atk), stat(battle, user, Stat::SpA));
+    let (def, spd) = (stat(battle, target, Stat::Def), stat(battle, target, Stat::SpD));
+    (base * atk / def.max(1) / 50, base * spa / spd.max(1) / 50)
 }
 
 /// Grassy Glide's `onModifyPriority`: the change to the move's priority.

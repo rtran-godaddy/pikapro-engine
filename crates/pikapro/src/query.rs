@@ -1516,6 +1516,15 @@ pub fn query_hit(board: &Board, hit: &HitQuery) -> HitResult {
         base.rng = BattleRng::new(seed);
     }
 
+    // Shell Side Arm tosses a coin for its category on a tie, a draw with no
+    // name.
+    if hit.move_id == ids::SHELL_SIDE_ARM {
+        let (physical, special) = resolve::shell_side_arm_damage(&mut base.clone(), hit.user, hit.target);
+        if physical == special {
+            return HitResult::failed(QueryStatus::Unsupported, "category_tie", hp_before);
+        }
+    }
+
     // Run roll 85 first; if the move did not deal damage to target, classify once and return.
     let (did_hit, dmg0, ko0) = run_single_roll(&base, hit, target_loc, run_opts, 85, false);
     if !did_hit {

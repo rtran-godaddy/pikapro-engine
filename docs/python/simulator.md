@@ -285,7 +285,9 @@ order = pikapro.query_order(
     against the queried one.
   - Hits that end on a draw no outcome names are `unsupported`: Loaded Dice
     Population Bomb (`variable_multihit`) and a multi-hit contact move into
-    Effect Spore (`effect_spore`).
+    Effect Spore (`effect_spore`). So is a Shell Side Arm whose physical and
+    special damage estimates tie, where its category is a coin toss
+    (`category_tie`).
   - A two-turn move that only starts to charge is `stopped` (`charging`), and
     Future Sight and Doom Desire are `unsupported` (`delayed_damage`).
 - `query_order` resolves and sorts the opening-turn actions deterministically,
