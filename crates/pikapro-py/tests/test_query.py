@@ -1263,6 +1263,30 @@ def test_random_foe_moves_roll_against_the_queried_foe(move):
     assert np.array_equal(out["damage"][0], out["damage"][1])
 
 
+@pytest.mark.parametrize("move", ["Struggle", "Outrage"])
+def test_infatuated_user_still_aims_at_the_queried_foe(move):
+    """The chance to be stopped by infatuation must not settle the search for
+    the queried foe on a run that never aimed at it."""
+    attacker = solo("Dragonite", "Inner Focus", "Outrage", "Splash")
+    foe = solo("Corviknight", "Pressure", "Splash")
+    battle = make_battle("gen9doubles", attacker + "\n" + foe, foe + "\n" + foe)
+    hits = [(0, "p1a", move, target, crit) for target in ("p2a", "p2b") for crit in (False, True)]
+    pokemon, sides, field = battle.arrays()
+    ex = extra_from_battle(battle)
+    plain = pikapro.query_hits(battle.format, pokemon, sides, field, ex, hits)
+    pokemon = pokemon.copy()
+    set_volatile(pokemon[0, 0], "attract")
+    out = pikapro.query_hits(battle.format, pokemon, sides, field, ex, hits)
+    assert out["status"] == ["ok"] * 4, out["reason"]
+    assert np.all(out["damage"] > 0)
+    assert np.array_equal(out["damage"], plain["damage"])
+    # A user that cannot move at all is stopped, whichever foe is asked about.
+    pokemon[0, 0, COL["status"]] = pikapro.STATUS_CODES.index("slp")
+    pokemon[0, 0, COL["status_counter"]] = 3
+    out = pikapro.query_hits(battle.format, pokemon, sides, field, ex, hits)
+    assert out["status"] == ["stopped"] * 4 and out["reason"] == ["asleep"] * 4
+
+
 def test_added_type_is_needed_when_a_move_gives_one():
     battle = make_battle(
         "gen9singles",

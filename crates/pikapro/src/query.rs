@@ -1509,13 +1509,18 @@ pub fn query_hit(board: &Board, hit: &HitQuery) -> HitResult {
 
     // Struggle, Outrage and the like pick a foe at random: find a seed that
     // picks the queried one.
-    let mut seed = Seed::fast(0);
     if base.format.active_per_side() > 1 && base.format.dex.move_(hit.move_id).target == MoveTarget::RandomNormal {
         if hit.target.side == hit.user.side {
             return HitResult::failed(QueryStatus::Unsupported, "invalid_target", hp_before);
         }
-        seed = (0..64).map(Seed::fast).find(|&seed| aims_at(&base, hit, target_loc, run_opts, seed)).unwrap_or(seed);
-        base.rng = BattleRng::new(seed);
+        // When none does, the move is stopped or drawn elsewhere whatever the
+        // seed, and the runs below report that.
+        for seed in 0..64 {
+            base.rng = BattleRng::new(Seed::fast(seed));
+            if aims_at(&base, hit, target_loc, run_opts) {
+                break;
+            }
+        }
     }
 
     // Shell Side Arm tosses a coin for its category on a tie, a draw with no
@@ -1528,7 +1533,7 @@ pub fn query_hit(board: &Board, hit: &HitQuery) -> HitResult {
     }
 
     // Run roll 85 first; if the move did not deal damage to target, classify once and return.
-    let (did_hit, dmg0, ko0) = run_single_roll(&base, hit, target_loc, run_opts, 85, false);
+    let (did_hit, dmg0, ko0) = run_single_roll(&base, hit, target_loc, run_opts, 85);
     if !did_hit {
         let (status, reason) = classify_non_hit(&base, hit, target_loc, run_opts);
         return HitResult::failed(status, reason, hp_before);
@@ -1541,7 +1546,7 @@ pub fn query_hit(board: &Board, hit: &HitQuery) -> HitResult {
 
     for i in 1..16usize {
         let roll = 85 + i as u8;
-        let (_, d, k) = run_single_roll(&base, hit, target_loc, run_opts, roll, false);
+        let (_, d, k) = run_single_roll(&base, hit, target_loc, run_opts, roll);
         damage[i] = d;
         ko[i] = k;
     }
@@ -1549,20 +1554,56 @@ pub fn query_hit(board: &Board, hit: &HitQuery) -> HitResult {
     HitResult { status: QueryStatus::Ok, reason: "", damage, hp_before, ko }
 }
 
-/// Whether the move, run from `seed`, is aimed at the queried target.
-fn aims_at(base: &Battle, hit: &HitQuery, target_loc: i8, run_opts: resolve::RunMoveOptions, seed: Seed) -> bool {
+/// Runs the queried move on a copy of `base` with every named draw settled: it
+/// hits, crits as asked and rolls `roll`, and no chance effect (attract,
+/// paralysis, confusion, Focus Band, secondaries) happens. Effects that are
+/// certain still do. Every run of the move goes through here, so that they
+/// all make the same draws.
+fn run_hit(
+    base: &Battle,
+    hit: &HitQuery,
+    target_loc: i8,
+    run_opts: resolve::RunMoveOptions,
+    roll: u8,
+    log: bool,
+) -> Battle {
     let mut copy = base.clone();
-    copy.rng = BattleRng::new(seed);
-    copy.log = EventLog::new(true);
+    copy.log = EventLog::new(log);
+    let turn = copy.turn();
+    let name = |kind, user, target, value| OutcomeName {
+        kind,
+        user,
+        target,
+        move_id: None,
+        effect: None,
+        hit: None,
+        nth: None,
+        turn,
+        value,
+    };
+    let (user, target) = (Some(hit.user), Some(hit.target));
+    copy.set_outcomes(vec![
+        name(OutcomeKind::Hit, user, None, OutcomeValue::Happens(true)),
+        name(OutcomeKind::Crit, user, target, OutcomeValue::Happens(hit.crit)),
+        name(OutcomeKind::Damage, user, target, OutcomeValue::Number(roll)),
+        name(OutcomeKind::Effect, None, None, OutcomeValue::Happens(false)),
+    ]);
+    copy.set_query_damage_capture(hit.target);
     resolve::moves::run_move(&mut copy, hit.user, hit.move_id, target_loc, run_opts);
-    copy.events()
+    copy
+}
+
+/// Whether the move, run on `base`, is aimed at the queried target. A move
+/// stopped before its move line is aimed at nothing.
+fn aims_at(base: &Battle, hit: &HitQuery, target_loc: i8, run_opts: resolve::RunMoveOptions) -> bool {
+    run_hit(base, hit, target_loc, run_opts, 85, true)
+        .events()
         .iter()
         .find_map(|ev| match ev {
             BattleEvent::Move { target, .. } => Some(target.is_some_and(|t| t.pos == hit.target)),
             _ => None,
         })
-        // Stopped before the move line: the target does not matter.
-        .unwrap_or(true)
+        .unwrap_or(false)
 }
 
 fn run_single_roll(
@@ -1571,61 +1612,8 @@ fn run_single_roll(
     target_loc: i8,
     run_opts: resolve::RunMoveOptions,
     roll: u8,
-    log: bool,
 ) -> (bool, u32, bool) {
-    let mut copy = base.clone();
-    copy.log = EventLog::new(log);
-    let turn = copy.turn();
-    copy.set_outcomes(vec![
-        OutcomeName {
-            kind: OutcomeKind::Hit,
-            user: Some(hit.user),
-            target: None,
-            move_id: None,
-            effect: None,
-            hit: None,
-            nth: None,
-            turn,
-            value: OutcomeValue::Happens(true),
-        },
-        OutcomeName {
-            kind: OutcomeKind::Crit,
-            user: Some(hit.user),
-            target: Some(hit.target),
-            move_id: None,
-            effect: None,
-            hit: None,
-            nth: None,
-            turn,
-            value: OutcomeValue::Happens(hit.crit),
-        },
-        OutcomeName {
-            kind: OutcomeKind::Damage,
-            user: Some(hit.user),
-            target: Some(hit.target),
-            move_id: None,
-            effect: None,
-            hit: None,
-            nth: None,
-            turn,
-            value: OutcomeValue::Number(roll),
-        },
-        // Keep all probabilistic effects (par, confusion, focusband, ficklebeam,
-        // secondaries) deterministic across seeds. 100% effects are unaffected.
-        OutcomeName {
-            kind: OutcomeKind::Effect,
-            user: None,
-            target: None,
-            move_id: None,
-            effect: None,
-            hit: None,
-            nth: None,
-            turn,
-            value: OutcomeValue::Happens(false),
-        },
-    ]);
-    copy.set_query_damage_capture(hit.target);
-    resolve::moves::run_move(&mut copy, hit.user, hit.move_id, target_loc, run_opts);
+    let mut copy = run_hit(base, hit, target_loc, run_opts, roll, false);
     let (did_hit, raw) = copy.take_query_damage_capture().unwrap_or((false, 0));
     let ko = copy.state.at(hit.target).is_none_or(|m| m.is_fainted());
     (did_hit, raw, ko)
@@ -1639,34 +1627,7 @@ fn classify_non_hit(
     target_loc: i8,
     run_opts: resolve::RunMoveOptions,
 ) -> (QueryStatus, &'static str) {
-    let mut copy = base.clone();
-    copy.log = EventLog::new(true);
-    let turn = copy.turn();
-    copy.set_outcomes(vec![
-        OutcomeName {
-            kind: OutcomeKind::Hit,
-            user: Some(hit.user),
-            target: None,
-            move_id: None,
-            effect: None,
-            hit: None,
-            nth: None,
-            turn,
-            value: OutcomeValue::Happens(true),
-        },
-        OutcomeName {
-            kind: OutcomeKind::Effect,
-            user: None,
-            target: None,
-            move_id: None,
-            effect: None,
-            hit: None,
-            nth: None,
-            turn,
-            value: OutcomeValue::Happens(false),
-        },
-    ]);
-    resolve::moves::run_move(&mut copy, hit.user, hit.move_id, target_loc, run_opts);
+    let copy = run_hit(base, hit, target_loc, run_opts, 85, true);
 
     let charging = |b: &Battle| b.state.at(hit.user).is_some_and(|m| m.volatiles.has(Volatiles::TWO_TURN_MOVE));
     if charging(&copy) && !charging(base) {
