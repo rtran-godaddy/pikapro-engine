@@ -481,3 +481,22 @@ def test_untrusted_bytes_and_checksum_fixed_mutations():
         raw = rng.randbytes(rng.randint(1, 512))
         with pytest.raises(ValueError):
             Battle.from_checkpoint(raw)
+
+
+def test_recorded_draw_by_a_benched_pokemon():
+    # Future Sight lands after its user has switched out, so its draws name
+    # the user by team position.
+    p1 = (
+        "Slowking\nLevel: 50\nAbility: Own Tempo\n- Future Sight\n\n"
+        "Snorlax\nLevel: 50\nAbility: Immunity\n- Splash\n"
+    )
+    p2 = "Blissey\nLevel: 50\nAbility: Natural Cure\n- Splash\n"
+    b = Battle("gen9singles", [p1, p2], seed=3)
+    b.record_outcomes(True)
+    for first in ("move 1", "switch 2", "move 1"):
+        b.submit(0, first)
+        b.submit(1, "move 1")
+    assert any(n.get("user") == "p1b" for n in b.recorded_outcomes())
+
+    r = Battle.from_checkpoint(b.checkpoint())
+    assert r.recorded_outcomes() == b.recorded_outcomes()

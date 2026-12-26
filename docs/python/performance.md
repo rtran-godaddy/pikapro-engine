@@ -172,17 +172,29 @@ second:
 ## Battle checkpoints
 
 Checkpoint size, save time and restore time from Python
-(`Battle.checkpoint()` / `Battle.from_checkpoint()`), across 30 seeded
-`championsvgc` battles (20 repetitions each, `release-py` build):
+(`Battle.checkpoint()` / `Battle.from_checkpoint()`), as median / largest
+over 100 seeded battles of random choices per row (each time is itself the
+median of 30 calls). Early is the first request, middle is halfway through
+the battle and late is the finished battle. Measured with the `release-py`
+build on a busy 16-thread x86-64 Linux (WSL2) machine, not the one the
+figures below use.
 
-| stage | `log` | size (median / max) | save (median / max) | restore (median / max) |
-|---|---|---|---|---|
-| early (turn 1) | `True` | 4,087 B / 4,124 B | 13.7 µs / 17.2 µs | 28.0 µs / 31.9 µs |
-| middle | `True` | 5,478 B / 7,088 B | 20.2 µs / 28.1 µs | 37.2 µs / 48.4 µs |
-| late (end) | `True` | 6,593 B / 10,093 B | 25.4 µs / 40.8 µs | 44.0 µs / 69.4 µs |
-| early (turn 1) | `False` | 3,893 B / 3,897 B | 12.7 µs / 16.0 µs | 26.6 µs / 34.3 µs |
-| middle | `False` | 3,945 B / 3,994 B | 12.9 µs / 15.7 µs | 27.0 µs / 30.8 µs |
-| late (end) | `False` | 3,954 B / 3,966 B | 12.9 µs / 15.2 µs | 26.8 µs / 29.3 µs |
+| format | stage | `log` | size (median / max) | save (median / max) | restore (median / max) |
+|---|---|---|---|---|---|
+| `championsvgc` | early | `True` | 5,227 B / 5,227 B | 17.0 µs / 26.9 µs | 31.3 µs / 56.5 µs |
+| `championsvgc` | middle | `True` | 5,257 B / 8,581 B | 20.6 µs / 44.9 µs | 38.0 µs / 79.0 µs |
+| `championsvgc` | late | `True` | 6,216 B / 12,163 B | 25.9 µs / 65.2 µs | 45.4 µs / 107.9 µs |
+| `championsvgc` | early | `False` | 5,148 B / 5,148 B | 16.7 µs / 25.2 µs | 30.6 µs / 49.8 µs |
+| `championsvgc` | middle | `False` | 3,944 B / 4,012 B | 13.0 µs / 19.5 µs | 27.0 µs / 47.4 µs |
+| `championsvgc` | late | `False` | 3,950 B / 3,977 B | 13.0 µs / 16.8 µs | 25.6 µs / 41.2 µs |
+| `gen9ou` | early | `True` | 5,299 B / 5,299 B | 17.2 µs / 28.8 µs | 26.6 µs / 40.7 µs |
+| `gen9ou` | middle | `True` | 8,033 B / 12,832 B | 31.1 µs / 67.4 µs | 46.7 µs / 101.2 µs |
+| `gen9ou` | late | `True` | 10,684 B / 20,573 B | 44.1 µs / 109.5 µs | 66.8 µs / 167.7 µs |
+| `gen9ou` | early | `False` | 5,221 B / 5,221 B | 16.9 µs / 21.6 µs | 25.9 µs / 46.0 µs |
+| `gen9ou` | middle | `False` | 5,250 B / 5,317 B | 17.0 µs / 24.1 µs | 26.5 µs / 41.2 µs |
+| `gen9ou` | late | `False` | 5,289 B / 5,314 B | 17.1 µs / 22.6 µs | 26.3 µs / 45.0 µs |
+
+With `log=True` the size and times grow with the event log.
 
 ## How these were measured
 

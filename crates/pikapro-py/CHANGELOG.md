@@ -7,6 +7,11 @@ crates have their own [changelog](../../CHANGELOG.md).
 
 ## Unreleased
 
+### Fixed
+
+- `recorded_outcomes()` no longer panics on a draw that names a Pokémon off
+  the field: its slot reads `p1c` and up.
+
 ### Added
 
 - `Battle.checkpoint()`, `Battle.from_checkpoint(data)` and

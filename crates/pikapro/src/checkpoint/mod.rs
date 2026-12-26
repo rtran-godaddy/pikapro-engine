@@ -18,9 +18,20 @@
 //!
 //! # Security
 //!
-//! Checkpoints are plain data with a CRC-32 checksum and strict bounds and
-//! invariant checks; decoding untrusted bytes never panics, runs code or
-//! allocates unbounded memory. Checkpoints contain both sides' full hidden
+//! Checkpoints are plain data with a CRC-32 checksum and bounds and
+//! consistency checks; decoding untrusted bytes does not panic, run code or
+//! allocate unbounded memory. The consistency checks are not exhaustive:
+//! bytes altered on purpose, with the checksum corrected, that pass them
+//! could still make the engine panic later in play.
+//!
+//! # Custom formats
+//!
+//! A [`Format`](crate::Format) with its own id, dex or list of banned trapping
+//! abilities, one that changes a preset's mechanics, game type or stat system,
+//! or one whose team preview brings fewer Pokémon than are active, can be
+//! saved but not restored.
+//!
+//! Checkpoints contain both sides' full hidden
 //! information (unrevealed sets, bench HP/PP, RNG state).
 
 use core::fmt;

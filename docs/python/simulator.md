@@ -343,6 +343,22 @@ dexes and regulations), protected by a CRC-32 checksum.
 - cut-off (truncated) data
 - payload values that violate battle invariants
 
+**Known limits.**
+
+- Damaged and cut-off data is always refused. Data altered on purpose, with
+  its checksum corrected, is checked for consistency but not exhaustively:
+  one that passes could still make the engine fail later in play. In Python
+  that raises `pyo3_runtime.PanicException`; a Rust program built with
+  `panic = "abort"` stops. Load checkpoints from untrusted sources only
+  where that is acceptable.
+- From Rust, a custom `Format` with its own id, dex or list of banned
+  trapping abilities, one that changes a preset's mechanics, game type or
+  stat system, or one whose team preview brings fewer Pokémon than are
+  active, can be saved but not restored.
+- A battle copied out of a `BattlePool` (`pool.battle(i)`) does not carry the
+  pool's remembered PP and refused choices, so its checkpoint does not
+  either.
+
 **Hidden information.** A checkpoint contains both sides' full hidden
 information (unrevealed sets, bench HP and PP, and the RNG state). Do not
 send a checkpoint to an untrusted opponent.
