@@ -187,6 +187,10 @@ impl Queue {
         self.items.tail(self.head as usize)
     }
 
+    pub(crate) fn from_checkpoint(items: StackVec<Action, QUEUE_CAPACITY>) -> Queue {
+        Queue { items, head: 0 }
+    }
+
     #[inline]
     pub fn as_mut_slice(&mut self) -> &mut [Action] {
         self.items.tail_mut(self.head as usize)

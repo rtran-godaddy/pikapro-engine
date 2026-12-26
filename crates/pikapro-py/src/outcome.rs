@@ -39,7 +39,9 @@ fn position(text: &str, slots: usize) -> PyResult<Position> {
 }
 
 fn slot_name(p: Position) -> String {
-    format!("p{}{}", p.side.index() + 1, ["a", "b"][p.slot as usize])
+    // A recorded draw can name a Pokémon off the field by its team
+    // position (`p1c` and up).
+    format!("p{}{}", p.side.index() + 1, char::from(b'a' + p.slot))
 }
 
 fn value(kind: OutcomeKind, v: &Bound<'_, PyAny>, slots: usize) -> PyResult<OutcomeValue> {

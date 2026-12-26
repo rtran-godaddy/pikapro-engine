@@ -52,7 +52,7 @@ impl Seed {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Backend {
+pub(crate) enum Backend {
     Xoshiro([u64; 4]),
     Gen5(u64),
     Sodium([u8; 32]),
@@ -288,6 +288,15 @@ impl BattleRng {
             }
             Backend::Sodium(key) => Some(Seed::Sodium(key)),
         }
+    }
+
+    pub(crate) fn checkpoint_parts(&self) -> (&Backend, Option<&[(u32, u32)]>) {
+        let BattleRng { backend, trace } = self;
+        (backend, trace.as_deref())
+    }
+
+    pub(crate) fn from_checkpoint_parts(backend: Backend, trace: Option<Vec<(u32, u32)>>) -> BattleRng {
+        BattleRng { backend, trace }
     }
 }
 

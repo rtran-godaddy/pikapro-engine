@@ -1954,6 +1954,15 @@ impl EventLog {
         self.sent = 0;
         self.events.drain(..)
     }
+
+    pub(crate) fn checkpoint_parts(&self) -> (bool, u32, &[BattleEvent]) {
+        let EventLog { enabled, events, sent } = self;
+        (*enabled, *sent, events.as_slice())
+    }
+
+    pub(crate) fn from_checkpoint_parts(enabled: bool, sent: u32, events: Vec<BattleEvent>) -> EventLog {
+        EventLog { enabled, events, sent }
+    }
 }
 
 /// Whether `event` is a `|move|` line (Showdown's `lastMoveLine`).

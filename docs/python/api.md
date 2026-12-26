@@ -57,6 +57,12 @@ print(b.winner, "\n".join(b.log("p1")))
 
 The version of the action layout: `ActionSpace`'s slot-action, choice and team-preview indexing, and the factored and joint masks of `BattlePool` and `pikapro.rl.VecEnv` built on it. Bumped whenever an index would mean a different action; a policy trained on one version must not be used with another.
 
+### `pikapro.CHECKPOINT_FORMAT_VERSION`
+
+`int`: `1`
+
+The wire format version of `Battle.checkpoint()` and `Battle.from_checkpoint()`. Checkpoints written by another format version are refused with `ValueError`.
+
 ### `pikapro.FIELD_COLUMNS`
 
 `list`: `<list of 12>`
@@ -290,15 +296,24 @@ Number of events so far.
 
 The typed events from `start` on (`BattleEvent` records).
 
+#### `Battle.checkpoint()`
+
+Saves the complete battle (state, RNG, pending choices, mid-turn action
+queue, named outcomes and their report and recording state, event log and
+`log=False` setting, team sheets, player names, remembered PP and refused
+choices) to a versioned byte checkpoint (`bytes`). Saving does not change
+the battle. A checkpoint contains both sides' full hidden information.
+
 #### `Battle.forfeit(side)`
 
 Ends the battle with `side` losing.
 
-#### `Battle.fork(seed=None)`
+#### `Battle.fork(seed=None, outcomes=None)`
 
 A copy. Without `seed` it continues with the same random stream
 (identical future); with one, its future randomness comes from
-`seed` (a determinised rollout).
+`seed` (a determinised rollout). `outcomes` names outcomes for the copy
+(`set_outcomes`); without it the copy keeps this battle's.
 
 #### `Battle.format`
 
@@ -308,6 +323,16 @@ The format id, which `pikapro.Battle` reads back as the same format
 and Champions regulation: `championsvgc` and `championsbss` in the
 current regulation, a regulation's Showdown id in another
 (`gen9championsvgc2026regmc`), a preset's id elsewhere.
+
+#### `Battle.from_checkpoint(data)`
+
+*classmethod*
+
+Restores a `Battle` saved by `Battle.checkpoint()` (accepts `bytes`,
+`bytearray` or `memoryview`). Only checkpoints from the same format
+version (`CHECKPOINT_FORMAT_VERSION`), engine version, rules version and
+game data are accepted; incompatible, damaged, cut-off, non-checkpoint or
+invalid bytes raise `ValueError`. Non-bytes arguments raise `TypeError`.
 
 #### `Battle.header()`
 

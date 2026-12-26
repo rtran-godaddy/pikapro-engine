@@ -7,8 +7,18 @@ crates have their own [changelog](../../CHANGELOG.md).
 
 ## Unreleased
 
+### Fixed
+
+- `recorded_outcomes()` no longer panics on a draw that names a Pokémon off
+  the field: its slot reads `p1c` and up.
+
 ### Added
 
+- `Battle.checkpoint()`, `Battle.from_checkpoint(data)` and
+  `pikapro.CHECKPOINT_FORMAT_VERSION`: save a complete battle (including
+  RNG state, mid-turn queues, named outcomes, event log, team sheets,
+  player names, remembered PP and refused-choice updates) to versioned,
+  checksummed bytes and restore it in another process without replaying.
 - `pikapro.query_hits` and `pikapro.query_order`: read-only batched damage-roll
   (all 16 rolls, raw damage before HP cap, per-roll KO) and opening-turn
   action-order queries for boards described in `arrays()` columns plus `extra`

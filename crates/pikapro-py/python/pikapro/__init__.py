@@ -34,6 +34,7 @@ from __future__ import annotations
 import numpy as _np
 
 from ._pikapro import (  # noqa: F401
+    CHECKPOINT_FORMAT_VERSION,
     FIELD_COLUMNS,
     POKEMON_COLUMNS,
     REQUEST_CODES,
@@ -64,6 +65,7 @@ from ._pikapro import (  # noqa: F401
 
 __all__ = [
     "ACTION_SPACE_VERSION",
+    "CHECKPOINT_FORMAT_VERSION",
     "ActionSpace",
     "Battle",
     "BattlePool",

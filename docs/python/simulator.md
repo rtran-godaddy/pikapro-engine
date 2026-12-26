@@ -297,6 +297,72 @@ order = pikapro.query_order(
 - One bad board does not fail the batch; queries are deterministic for any
   seed, board order and batch size, and leave their inputs unchanged.
 
+## Battle checkpoints
+
+`Battle.checkpoint()` saves a complete battle to plain `bytes`, and
+`Battle.from_checkpoint(data)` restores it as a playable `Battle` in the
+same or another process without replaying from the start:
+
+```python
+data = battle.checkpoint()
+restored = pikapro.Battle.from_checkpoint(data)
+```
+
+Everything play depends on is saved:
+
+- the full battle state (internal counters, effects, durations and both
+  sides' teams)
+- the RNG state for every seed kind (fast, Showdown Gen 5 and sodium)
+- pending requests, choices already submitted and the mid-turn action and
+  faint queues (including mid-turn forced switches)
+- named outcomes still waiting to be used, their report and whether
+  outcomes are being recorded
+- the event log (and whether the battle was started with `log=False`)
+- Python wrapper state: team sheets, player names, remembered PP for
+  `view()` and refused/unavailable choice updates
+
+Saving does not change the original battle, and playing or forking either
+battle leaves the other unchanged. Python `pickle` is intentionally not
+supported (`pickle.dumps(battle)` raises `TypeError`): plain bytes with
+explicit save and load calls cannot execute arbitrary code on load.
+
+**Format version and compatibility.** Checkpoints carry a wire format
+version (`pikapro.CHECKPOINT_FORMAT_VERSION`, currently `1`), a rules
+version (`pikapro::CHECKPOINT_RULES_VERSION`), the engine crate version
+and a 64-bit fingerprint of the compiled game data (Gen 9 and Champions
+dexes, type chart, natures and regulations), protected by a CRC-32 checksum.
+`Battle.from_checkpoint` refuses each of these with a clear `ValueError`:
+
+- data that is not a pikapro battle checkpoint (including a Rust-only
+  `pikapro::Battle` checkpoint passed to Python, or vice versa)
+- another checkpoint format version
+- another engine version, rules version or game data fingerprint (note: a
+  rules change made without bumping the crate version or
+  `CHECKPOINT_RULES_VERSION` is not detected)
+- damaged data (checksum mismatch or trailing bytes)
+- cut-off (truncated) data
+- payload values that violate battle invariants
+
+**Known limits.**
+
+- Damaged and cut-off data is always refused. Data altered on purpose, with
+  its checksum corrected, is checked for consistency but not exhaustively:
+  one that passes could still make the engine fail later in play. In Python
+  that raises `pyo3_runtime.PanicException`; a Rust program built with
+  `panic = "abort"` stops. Load checkpoints from untrusted sources only
+  where that is acceptable.
+- From Rust, a custom `Format` with its own id, dex or list of banned
+  trapping abilities, one that changes a preset's mechanics, game type or
+  stat system, or one whose team preview brings fewer Pokémon than are
+  active, can be saved but not restored.
+- A battle copied out of a `BattlePool` (`pool.battle(i)`) does not carry the
+  pool's remembered PP and refused choices, so its checkpoint does not
+  either.
+
+**Hidden information.** A checkpoint contains both sides' full hidden
+information (unrevealed sets, bench HP and PP, and the RNG state). Do not
+send a checkpoint to an untrusted opponent.
+
 ## Random teams
 
 Except for the random battles' `sets` teams, Showdown's validator accepts

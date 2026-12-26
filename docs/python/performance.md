@@ -169,6 +169,33 @@ second:
 | `gen9doublescustomgame` | 26.6 → 76.7 (2.9×) <!-- bench: showdown-server gen9doubles 1 pair; 2026-11-08, Apple M4 Pro (12 cores, 24 GB) macOS, the 0.1.0 release tree, `crates/pikapro-showdown-server/tests/python/throughput.py --format gen9doublescustomgame --battles 300`, Showdown's server (a5df827) then `pikapro-showdown-server` (release-server, `--max-lines-per-second 0`), median of 3 --> | 34.3 → 350 (10.2×) <!-- bench: showdown-server gen9doubles 4x8; 2026-11-08, Apple M4 Pro (12 cores, 24 GB) macOS, the 0.1.0 release tree, `crates/pikapro-showdown-server/tests/python/throughput.py --format gen9doublescustomgame --battles 300 --pairs 4 --concurrent 8`, Showdown's server (a5df827) then `pikapro-showdown-server` (release-server, `--max-lines-per-second 0`), median of 3 --> |
 | `gen9customgame` | 15.6 → 46.2 (3.0×) <!-- bench: showdown-server gen9singles 1 pair; 2026-11-08, Apple M4 Pro (12 cores, 24 GB) macOS, the 0.1.0 release tree, `crates/pikapro-showdown-server/tests/python/throughput.py --format gen9customgame --battles 300`, Showdown's server (a5df827) then `pikapro-showdown-server` (release-server, `--max-lines-per-second 0`), median of 3 --> | 24.2 → 231 (9.6×) <!-- bench: showdown-server gen9singles 4x8; 2026-11-08, Apple M4 Pro (12 cores, 24 GB) macOS, the 0.1.0 release tree, `crates/pikapro-showdown-server/tests/python/throughput.py --format gen9customgame --battles 300 --pairs 4 --concurrent 8`, Showdown's server (a5df827) then `pikapro-showdown-server` (release-server, `--max-lines-per-second 0`), median of 3 --> |
 
+## Battle checkpoints
+
+Checkpoint size, save time and restore time from Python
+(`Battle.checkpoint()` / `Battle.from_checkpoint()`), as median / largest
+over 100 seeded battles of random choices per row (each time is itself the
+median of 30 calls). Early is the first request, middle is halfway through
+the battle and late is the finished battle. Measured with the `release-py`
+build on a busy 16-thread x86-64 Linux (WSL2) machine, not the one the
+figures below use.
+
+| format | stage | `log` | size (median / max) | save (median / max) | restore (median / max) |
+|---|---|---|---|---|---|
+| `championsvgc` | early | `True` | 5,279 B / 5,279 B | 17.0 µs / 26.9 µs | 31.3 µs / 56.5 µs |
+| `championsvgc` | middle | `True` | 5,309 B / 8,633 B | 20.6 µs / 44.9 µs | 38.0 µs / 79.0 µs |
+| `championsvgc` | late | `True` | 6,268 B / 12,215 B | 25.9 µs / 65.2 µs | 45.4 µs / 107.9 µs |
+| `championsvgc` | early | `False` | 5,200 B / 5,200 B | 16.7 µs / 25.2 µs | 30.6 µs / 49.8 µs |
+| `championsvgc` | middle | `False` | 3,996 B / 4,064 B | 13.0 µs / 19.5 µs | 27.0 µs / 47.4 µs |
+| `championsvgc` | late | `False` | 4,002 B / 4,029 B | 13.0 µs / 16.8 µs | 25.6 µs / 41.2 µs |
+| `gen9ou` | early | `True` | 5,351 B / 5,351 B | 17.2 µs / 28.8 µs | 26.6 µs / 40.7 µs |
+| `gen9ou` | middle | `True` | 8,085 B / 12,884 B | 31.1 µs / 67.4 µs | 46.7 µs / 101.2 µs |
+| `gen9ou` | late | `True` | 10,736 B / 20,625 B | 44.1 µs / 109.5 µs | 66.8 µs / 167.7 µs |
+| `gen9ou` | early | `False` | 5,273 B / 5,273 B | 16.9 µs / 21.6 µs | 25.9 µs / 46.0 µs |
+| `gen9ou` | middle | `False` | 5,302 B / 5,369 B | 17.0 µs / 24.1 µs | 26.5 µs / 41.2 µs |
+| `gen9ou` | late | `False` | 5,341 B / 5,366 B | 17.1 µs / 22.6 µs | 26.3 µs / 45.0 µs |
+
+With `log=True` the size and times grow with the event log.
+
 ## How these were measured
 
 Every figure is the median of three runs on an Apple M4 Pro (12 cores,

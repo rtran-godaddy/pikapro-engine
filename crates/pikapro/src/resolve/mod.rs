@@ -38,6 +38,8 @@ mod status;
 mod switching;
 pub(crate) mod targeting;
 mod volatiles;
+pub(crate) use conditions::NOT_LINKED;
+pub(crate) use volatiles::RECHARGE;
 
 // The damage formula's callbacks.
 mod power;
@@ -45,6 +47,7 @@ pub(crate) use power::shell_side_arm_damage;
 
 // Multi-turn moves.
 mod multiturn;
+pub(crate) use multiturn::LOCKED_MOVE_EFFECT;
 
 // Substitute, trapping, residual volatiles.
 mod conditions;
@@ -63,6 +66,7 @@ pub(crate) mod manipulation;
 
 // Action order, targeting, move calling.
 mod order;
+pub(crate) use order::CalledMove;
 
 // Abilities and items: the event framework and the dispatch modules.
 pub(crate) mod abilities;
