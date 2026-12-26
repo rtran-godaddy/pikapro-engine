@@ -6,8 +6,10 @@
 //! pipeline (`resolve::moves::run_move`) or action-queue resolution
 //! (`resolve::queue::resolve_action`) without advancing a live battle.
 
-use pikapro_data::gen9::{abilities as a, moves as ids, species as s};
-use pikapro_data::{AbilityId, ItemId, MoveCategory, MoveId, MoveTarget, SpeciesId, Stats, Type, TypeSet};
+use pikapro_data::gen9::{abilities as a, items, moves as ids, species as s};
+use pikapro_data::{
+    AbilityId, ItemId, MoveCategory, MoveFlags, MoveId, MoveTarget, Nature, SpeciesId, Stats, Type, TypeSet,
+};
 
 use crate::battle::Battle;
 use crate::event::{BattleEvent, CantReason, EffectName, EventLog};
@@ -20,7 +22,7 @@ use crate::resolve::queue::{Action, ActionKind, MonRef};
 use crate::rng::{BattleRng, Seed};
 use crate::state::{
     BattleState, Boosts, FieldState, MAX_ACTIVE, MAX_MOVES, MAX_TEAM, MoveResult, MoveSlot, PokemonState, Position,
-    PseudoWeather, SideCondition, SideId, SideState, Status, Terrain, Volatiles, Weather,
+    PseudoWeather, SideCondition, SideId, SideState, Status, Terrain, TransformBase, Volatiles, Weather,
 };
 use crate::team::Gender;
 use crate::util::StackVec;
@@ -78,8 +80,18 @@ pub struct PokemonExtra {
     pub disguise_busted: Option<bool>,
     /// Whether Protean / Libero has already changed this Pokémon's type since switching in.
     pub protean_used: Option<bool>,
-    /// Move locked by a Choice item or Gorilla Tactics.
-    pub choice_lock: Option<MoveId>,
+    /// Move locked by a Choice item or Gorilla Tactics (`Some(None)`: none).
+    pub choice_lock: Option<Option<MoveId>>,
+    /// Types held before Terastallizing, after any type change.
+    pub pre_tera_types: Option<TypeSet>,
+    /// The set's EVs, which a forme change recomputes stats from.
+    pub evs: Option<Stats<u8>>,
+    /// The set's IVs.
+    pub ivs: Option<Stats<u8>>,
+    /// The set's nature.
+    pub nature: Option<Nature>,
+    /// The species a transformed Pokémon copied.
+    pub transform_species: Option<SpeciesId>,
     /// Original (pre-Tera / pre-Roost) types (`PokemonState::base_types`).
     pub original_types: Option<TypeSet>,
     /// Added type from Forest's Curse or Trick-or-Treat (`None` if not given,
@@ -700,9 +712,39 @@ fn decode_pokemon(
     if let Some(used) = extra.protean_used {
         mon.volatile_counters.ability_state.type_changed = used;
     }
-    if let Some(m) = extra.choice_lock {
-        mon.volatile_counters.choice_lock = m;
-        mon.volatile_counters.ability_state.choice_lock = Some(m);
+    if let Some(lock) = extra.choice_lock {
+        if let Some(m) = lock {
+            mon.volatile_counters.choice_lock = m;
+        }
+        mon.volatile_counters.ability_state.choice_lock = lock;
+    }
+    if terastallized && let Some(before) = extra.pre_tera_types {
+        mon.volatile_counters.types = Some(before);
+    }
+    if let Some(evs) = extra.evs {
+        mon.evs = evs;
+    }
+    if let Some(ivs) = extra.ivs {
+        mon.ivs = ivs;
+    }
+    if let Some(nature) = extra.nature {
+        mon.nature = nature;
+    }
+    // The rest of the base form only matters once it switches out.
+    if mon.volatiles.has(Volatiles::TRANSFORMED)
+        && let Some(copied) = extra.transform_species
+    {
+        if copied.index() >= dex.species.len() {
+            return Err("bad_board");
+        }
+        mon.volatile_counters.transform = Some(TransformBase {
+            species: copied,
+            own_species: mon.species,
+            moves: mon.moves,
+            stats: mon.stats,
+            types: mon.types,
+            base_types: mon.base_types,
+        });
     }
     if let Some(added) = extra.added_type {
         mon.volatile_counters.added_type = added;
@@ -870,6 +912,32 @@ fn check_speed_facts(battle: &Battle, extra: &BoardExtra, pos: Position) -> Resu
     Ok(())
 }
 
+/// Whether the queried move makes the Pokémon at `pos`, its user or target,
+/// change forme before its last roll.
+fn changes_forme(battle: &Battle, hit: &HitQuery, pos: Position) -> bool {
+    let Some(mon) = battle.state.at(pos) else { return false };
+    if resolve::abilities::ignoring_ability(battle, pos) {
+        return false;
+    }
+    let data = battle.format.dex.move_(hit.move_id);
+    if pos == hit.user {
+        return match mon.ability {
+            a::STANCE_CHANGE => mon.species == s::AEGISLASH && data.category != MoveCategory::Status,
+            a::GULP_MISSILE => mon.species == s::CRAMORANT && hit.move_id == ids::SURF,
+            _ => false,
+        };
+    }
+    // A target changes after a hit, so only later hits see it.
+    let multihit = data.multihit.is_some() || battle.state.at(hit.user).is_some_and(|u| u.ability == a::PARENTAL_BOND);
+    multihit
+        && match mon.ability {
+            a::DISGUISE => matches!(mon.species, s::MIMIKYU | s::MIMIKYU_TOTEM),
+            a::ICE_FACE => mon.species == s::EISCUE && data.category == MoveCategory::Physical,
+            a::GULP_MISSILE => matches!(mon.species, s::CRAMORANT_GULPING | s::CRAMORANT_GORGING),
+            _ => false,
+        }
+}
+
 /// Checks all required extra facts and move preconditions for [`query_hit`].
 fn check_hit_facts(board: &Board, hit: &HitQuery) -> Result<(), (QueryStatus, &'static str)> {
     let battle = &board.battle;
@@ -901,6 +969,21 @@ fn check_hit_facts(board: &Board, hit: &HitQuery) -> Result<(), (QueryStatus, &'
         && min != max
     {
         return Err((QueryStatus::Unsupported, "variable_multihit"));
+    }
+    // Loaded Dice draws how many times Population Bomb hits.
+    if hit.move_id == ids::POPULATION_BOMB
+        && user.item == Some(items::LOADED_DICE)
+        && !resolve::items::ignoring_item(battle, hit.user)
+    {
+        return Err((QueryStatus::Unsupported, "variable_multihit"));
+    }
+    // Effect Spore's sleep, a draw with no name, ends a multi-hit move.
+    if (data.multihit.is_some() || user.ability == a::PARENTAL_BOND)
+        && data.flags.contains(MoveFlags::CONTACT)
+        && target.ability == a::EFFECT_SPORE
+        && !resolve::abilities::ignoring_ability(battle, hit.target)
+    {
+        return Err((QueryStatus::Unsupported, "effect_spore"));
     }
     // Moves whose damage comes on a later turn.
     if matches!(hit.move_id, ids::FUTURE_SIGHT | ids::DOOM_DESIRE) {
@@ -958,7 +1041,9 @@ fn check_hit_facts(board: &Board, hit: &HitQuery) -> Result<(), (QueryStatus, &'
         let Some(aimed) = user_extra.charge_target else {
             return Err(unsupported("charge_target"));
         };
-        if aimed != hit.target && battle.state.at(aimed).is_some_and(|m| !m.is_fainted()) {
+        // A fainted foe's slot retargets; an ally's does not.
+        let stays = aimed.side == hit.user.side || battle.state.at(aimed).is_some_and(|m| !m.is_fainted());
+        if aimed != hit.target && stays {
             return Err(unsupported("locked_into_other_move"));
         }
     }
@@ -1037,12 +1122,12 @@ fn check_hit_facts(board: &Board, hit: &HitQuery) -> Result<(), (QueryStatus, &'
     {
         return Err((QueryStatus::Unsupported, "supreme_overlord"));
     }
-    if user.volatiles.has(Volatiles::CHOICE_LOCK) && u_extra.choice_lock.is_none() {
+    if user.volatiles.has(Volatiles::CHOICE_LOCK) && u_extra.choice_lock.flatten().is_none() {
         return Err((QueryStatus::Unsupported, "choice_lock"));
     }
     if user.ability == a::GORILLA_TACTICS
         && !resolve::abilities::ignoring_ability(battle, hit.user)
-        && user.active_turns > 1
+        && user.active_turns > 0
         && u_extra.choice_lock.is_none()
     {
         return Err((QueryStatus::Unsupported, "choice_lock"));
@@ -1057,6 +1142,35 @@ fn check_hit_facts(board: &Board, hit: &HitQuery) -> Result<(), (QueryStatus, &'
         }
     } else if user.volatiles.has(Volatiles::ROOST) && u_extra.original_types.is_none() {
         return Err((QueryStatus::Unsupported, "original_types"));
+    }
+    if user.terastallized && u_extra.pre_tera_types.is_none() {
+        return Err((QueryStatus::Unsupported, "pre_tera_types"));
+    }
+    // A transformed Pokémon weighs what it copied.
+    if [(user, u_extra), (target, t_extra)]
+        .iter()
+        .any(|(m, e)| m.volatiles.has(Volatiles::TRANSFORMED) && e.transform_species.is_none())
+    {
+        return Err((QueryStatus::Unsupported, "transform_species"));
+    }
+    // An added type shows nowhere in the rows: only a move on the board gives one.
+    let adds_types = battle.state.sides.iter().any(|s| {
+        s.team.iter().any(|m| m.moves.iter().any(|m| matches!(m.id, ids::TRICK_OR_TREAT | ids::FORESTS_CURSE)))
+    });
+    if adds_types
+        && [(user, u_extra), (target, t_extra)].iter().any(|(m, e)| !m.terastallized && e.added_type.is_none())
+    {
+        return Err((QueryStatus::Unsupported, "added_type"));
+    }
+    // A forme change inside the move recomputes stats from the set.
+    for (pos, extra) in [(hit.user, u_extra), (hit.target, t_extra)] {
+        if changes_forme(battle, hit, pos) {
+            let missing =
+                [(extra.evs.is_none(), "evs"), (extra.ivs.is_none(), "ivs"), (extra.nature.is_none(), "nature")];
+            if let Some((_, name)) = missing.into_iter().find(|m| m.0) {
+                return Err((QueryStatus::Unsupported, name));
+            }
+        }
     }
     if user.volatiles.has(Volatiles::PROTOSYNTHESIS | Volatiles::QUARK_DRIVE) && u_extra.paradox_stat.is_none() {
         return Err((QueryStatus::Unsupported, "paradox_stat"));
@@ -1260,6 +1374,15 @@ fn changes_hit(board: &Board, hit: &HitQuery, user_priority: i8, other: Position
         ids::HELPING_HAND => other.side == hit.user.side,
         _ => false,
     };
+    // Beak Blast charges before any move, and its burn weakens later hits.
+    let burns = move_id == ids::BEAK_BLAST
+        && other == hit.target
+        && dex.move_(hit.move_id).flags.contains(MoveFlags::CONTACT)
+        && (dex.move_(hit.move_id).multihit.is_some()
+            || battle.state.at(hit.user).is_some_and(|m| m.ability == a::PARENTAL_BOND));
+    if burns {
+        return true;
+    }
     guarded
         || other == hit.target && in_hiding(board, other)
         || match hit.move_id {
@@ -1321,6 +1444,9 @@ fn queue_declared(
                 return Err("order_chance");
             }
         }
+        if changes && move_id == ids::BEAK_BLAST {
+            return Err("earlier_action");
+        }
         if order.is_gt() {
             battle.queue.push(action);
         } else if changes {
@@ -1379,6 +1505,17 @@ pub fn query_hit(board: &Board, hit: &HitQuery) -> HitResult {
     };
     let run_opts = resolve::RunMoveOptions::of(&user_action);
 
+    // Struggle, Outrage and the like pick a foe at random: find a seed that
+    // picks the queried one.
+    let mut seed = Seed::fast(0);
+    if base.format.active_per_side() > 1 && base.format.dex.move_(hit.move_id).target == MoveTarget::RandomNormal {
+        if hit.target.side == hit.user.side {
+            return HitResult::failed(QueryStatus::Unsupported, "invalid_target", hp_before);
+        }
+        seed = (0..64).map(Seed::fast).find(|&seed| aims_at(&base, hit, target_loc, run_opts, seed)).unwrap_or(seed);
+        base.rng = BattleRng::new(seed);
+    }
+
     // Run roll 85 first; if the move did not deal damage to target, classify once and return.
     let (did_hit, dmg0, ko0) = run_single_roll(&base, hit, target_loc, run_opts, 85, false);
     if !did_hit {
@@ -1401,6 +1538,22 @@ pub fn query_hit(board: &Board, hit: &HitQuery) -> HitResult {
     HitResult { status: QueryStatus::Ok, reason: "", damage, hp_before, ko }
 }
 
+/// Whether the move, run from `seed`, is aimed at the queried target.
+fn aims_at(base: &Battle, hit: &HitQuery, target_loc: i8, run_opts: resolve::RunMoveOptions, seed: Seed) -> bool {
+    let mut copy = base.clone();
+    copy.rng = BattleRng::new(seed);
+    copy.log = EventLog::new(true);
+    resolve::moves::run_move(&mut copy, hit.user, hit.move_id, target_loc, run_opts);
+    copy.events()
+        .iter()
+        .find_map(|ev| match ev {
+            BattleEvent::Move { target, .. } => Some(target.is_some_and(|t| t.pos == hit.target)),
+            _ => None,
+        })
+        // Stopped before the move line: the target does not matter.
+        .unwrap_or(true)
+}
+
 fn run_single_roll(
     base: &Battle,
     hit: &HitQuery,
@@ -1410,7 +1563,6 @@ fn run_single_roll(
     log: bool,
 ) -> (bool, u32, bool) {
     let mut copy = base.clone();
-    copy.rng = BattleRng::new(Seed::fast(0));
     copy.log = EventLog::new(log);
     let turn = copy.turn();
     copy.set_outcomes(vec![
@@ -1477,7 +1629,6 @@ fn classify_non_hit(
     run_opts: resolve::RunMoveOptions,
 ) -> (QueryStatus, &'static str) {
     let mut copy = base.clone();
-    copy.rng = BattleRng::new(Seed::fast(0));
     copy.log = EventLog::new(true);
     let turn = copy.turn();
     copy.set_outcomes(vec![

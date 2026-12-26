@@ -44,7 +44,8 @@ def extra_from_battle(battle: pikapro.Battle) -> dict:
                 if battle.format.startswith("champions") or "champions" in battle.format
                 else int(mon.record.times_attacked)
             )
-            choice_lock = ab.choice_lock if ab.choice_lock is not None else vc.choice_lock
+            # `state()` reports a move even when nothing is locked.
+            choice_lock = vc.choice_lock if "choice_lock" in vols else ab.choice_lock
             entry: dict = {
                 "times_attacked": times_attacked,
                 "supreme_overlord": int(ab.fallen),
@@ -73,8 +74,13 @@ def extra_from_battle(battle: pikapro.Battle) -> dict:
                 "counter_damage": int(vc.counter_damage),
                 "mirror_coat_damage": int(vc.mirror_coat_damage),
             }
-            if choice_lock is not None:
-                entry["choice_lock"] = choice_lock
+            entry["choice_lock"] = choice_lock
+            entry["pre_tera_types"] = list(vc.types or mon.base_types)
+            entry["evs"] = [getattr(mon.evs, k) for k in ("hp", "atk", "def", "spa", "spd", "spe")]
+            entry["ivs"] = [getattr(mon.ivs, k) for k in ("hp", "atk", "def", "spa", "spd", "spe")]
+            entry["nature"] = mon.nature
+            if "transformed" in vols:
+                entry["transform_species"] = vc.transform.species
             if "two_turn_move" in vols:
                 entry["charge_move"] = vc.charge_move
                 loc = int(vc.charge_target_loc)
@@ -527,14 +533,14 @@ Level: 50
     p[0, 0, COL["type1"]] = pikapro.names("types").index("Fire")
     p[0, 0, COL["type2"]] = -1
     assert hit_status(p, s0, f0, "Psychic") == ("unsupported", "original_types")
-    assert hit_status(p, s0, f0, "Psychic", {"pokemon": {"p1a": {"original_types": ["Psychic"]}}})[0] == "ok"
+    assert hit_status(p, s0, f0, "Psychic", {"pokemon": {"p1a": {"original_types": ["Psychic"], "pre_tera_types": ["Psychic"]}}})[0] == "ok"
 
     # 6. stellar_boosted (Stellar Terastallized attacker)
     p = p0.copy()
     p[0, 0, COL["terastallized"]] = 1
     p[0, 0, COL["tera_type"]] = pikapro.names("types").index("Stellar")
     assert hit_status(p, s0, f0, "Tackle") == ("unsupported", "stellar_boosted")
-    assert hit_status(p, s0, f0, "Tackle", {"pokemon": {"p1a": {"stellar_boosted": 0}}})[0] == "ok"
+    assert hit_status(p, s0, f0, "Tackle", {"pokemon": {"p1a": {"stellar_boosted": 0, "pre_tera_types": ["Psychic"]}}})[0] == "ok"
 
     # 7. substitute_hp
     p = p0.copy()
@@ -1081,6 +1087,13 @@ def test_release_in_doubles_keeps_its_target():
     assert other["reason"] == ["locked_into_other_move"]
     missing = pikapro.query_hits(battle.format, *board, without(ex, "charge_target"), [(0, "p1a", "Fly", "p2b", False)])
     assert missing["status"] == ["unsupported"] and missing["reason"] == ["charge_target"]
+    # Aimed at an ally that has since fainted, it does not turn to a foe.
+    p, sides, f = (array.copy() for array in board)
+    p[0, 1, COL["hp"]] = 0
+    sides[0, SCOL["active2"]] = -1
+    ex["pokemon"][(0, 0)]["charge_target"] = "p1b"
+    at_ally = pikapro.query_hits(battle.format, p, sides, f, ex, [(0, "p1a", "Fly", "p2a", False)])
+    assert at_ally["reason"] == ["locked_into_other_move"]
 
 
 def test_lock_on_into_a_charging_target_is_refused():
@@ -1177,6 +1190,141 @@ def test_confused_user():
     board, ex = battle.arrays(), extra_from_battle(battle)
     out = pikapro.query_hits(battle.format, *board, ex, [(0, "p1a", "Crunch", "p2a", False)])
     assert out["status"] == ["ok"] and out["damage"][0, 0] > 0, out["reason"]
+
+
+def gardevoir() -> str:
+    return solo("Gardevoir", "Pressure", "Splash")
+
+
+def rolls_match_forks(battle, move, extra, target: str = "p2a"):
+    """p1a's `move` while p2a uses Splash, against the fork."""
+    result = pikapro.query_hits(battle.format, *battle.arrays(), extra, [(0, "p1a", move, target, False)])
+    assert result["status"] == ["ok"], result["reason"]
+    assert_matches_fork(battle, (f"move {pikapro.to_id(move)}", "move splash"), "p1a", target, False, result, 0)
+    return result
+
+
+@pytest.mark.parametrize(
+    "species, ability, nature, move",
+    [
+        ("Aegislash", "Stance Change", "Brave", "Shadow Sneak"),
+        ("Aegislash", "Stance Change", "Quiet", "Shadow Ball"),
+        ("Cramorant", "Gulp Missile", "Modest", "Surf"),
+    ],
+)
+def test_forme_change_in_the_move_needs_the_spread(species, ability, nature, move):
+    attacker = f"{species}\nAbility: {ability}\nLevel: 50\nEVs: 252 SpA\n{nature} Nature\n- {move}\n"
+    battle = make_battle("gen9singles", attacker, gardevoir())
+    ex = extra_from_battle(battle)
+    hit = [(0, "p1a", move, "p2a", False)]
+    for fact in ("evs", "ivs", "nature"):
+        out = pikapro.query_hits(battle.format, *battle.arrays(), without(ex, fact), hit)
+        assert out["status"] == ["unsupported"] and out["reason"] == [fact]
+    rolls_match_forks(battle, move, ex)
+
+
+@pytest.mark.parametrize("tera", ["Water", "Grass"])
+def test_types_held_before_terastallizing(tera):
+    greninja = f"Greninja\nAbility: Protean\nLevel: 50\nTera Type: {tera}\n- Ice Beam\n- Surf\n- Dark Pulse\n"
+    battle = make_battle("gen9singles", greninja, solo("Blissey", "Serene Grace", "Splash"))
+    battle.submit(0, "move icebeam")
+    battle.submit(1, "move splash")
+    battle.submit(0, "move icebeam terastallize")
+    battle.submit(1, "move splash")
+    ex = extra_from_battle(battle)
+    missing = pikapro.query_hits(
+        battle.format, *battle.arrays(), without(ex, "pre_tera_types"), [(0, "p1a", "Surf", "p2a", False)]
+    )
+    assert missing["status"] == ["unsupported"] and missing["reason"] == ["pre_tera_types"]
+    for move in ("Surf", "Ice Beam", "Dark Pulse"):
+        rolls_match_forks(battle, move, ex)
+
+
+def test_gorilla_tactics_not_yet_locked():
+    battle = make_battle(
+        "gen9singles",
+        solo("Darmanitan-Galar", "Gorilla Tactics", "Icicle Crash", "Splash"),
+        solo("Blissey", "Serene Grace", "Splash"),
+    )
+    ex = extra_from_battle(battle)
+    assert ex["pokemon"][(0, 0)]["choice_lock"] is None
+    rolls_match_forks(battle, "Icicle Crash", ex)
+
+
+@pytest.mark.parametrize("move", ["Struggle", "Outrage"])
+def test_random_foe_moves_roll_against_the_queried_foe(move):
+    attacker = solo("Dragonite", "Inner Focus", "Outrage", "Splash")
+    foe = solo("Corviknight", "Pressure", "Splash")
+    battle = make_battle("gen9doubles", attacker + "\n" + foe, foe + "\n" + foe)
+    hits = [(0, "p1a", move, target, False) for target in ("p2a", "p2b")]
+    out = pikapro.query_hits(battle.format, *battle.arrays(), extra_from_battle(battle), hits)
+    assert out["status"] == ["ok", "ok"], out["reason"]
+    assert np.all(out["damage"] > 0)
+    assert np.array_equal(out["damage"][0], out["damage"][1])
+
+
+def test_added_type_is_needed_when_a_move_gives_one():
+    battle = make_battle(
+        "gen9singles",
+        solo("Gengar", "Cursed Body", "Trick-or-Treat", "Dark Pulse"),
+        solo("Blissey", "Serene Grace", "Splash"),
+    )
+    hit = [(0, "p1a", "Dark Pulse", "p2a", False)]
+    ex = extra_from_battle(battle)
+    out = pikapro.query_hits(battle.format, *battle.arrays(), without(ex, "added_type"), hit)
+    # `None` says there is no added type; leaving the key out does not.
+    assert out["status"] == ["unsupported"] and out["reason"] == ["added_type"]
+    battle.submit(0, "move trickortreat")
+    battle.submit(1, "move splash")
+    rolls_match_forks(battle, "Dark Pulse", extra_from_battle(battle))
+
+
+def test_burned_up_types_are_accepted():
+    battle = make_battle(
+        "gen9singles",
+        solo("Arcanine", "Flash Fire", "Burn Up", "Crunch"),
+        solo("Blissey", "Serene Grace", "Splash"),
+    )
+    battle.submit(0, "move burnup")
+    battle.submit(1, "move splash")
+    rolls_match_forks(battle, "Crunch", extra_from_battle(battle))
+
+
+def test_transformed_target_weight():
+    battle = make_battle(
+        "gen9singles",
+        solo("Venusaur", "Overgrow", "Grass Knot", "Splash"),
+        solo("Ditto", "Limber", "Transform"),
+    )
+    battle.submit(0, "move splash")
+    battle.submit(1, "move transform")
+    ex = extra_from_battle(battle)
+    out = pikapro.query_hits(
+        battle.format, *battle.arrays(), without(ex, "transform_species"), [(0, "p1a", "Grass Knot", "p2a", False)]
+    )
+    assert out["status"] == ["unsupported"] and out["reason"] == ["transform_species"]
+    result = pikapro.query_hits(battle.format, *battle.arrays(), ex, [(0, "p1a", "Grass Knot", "p2a", False)])
+    assert result["status"] == ["ok"], result["reason"]
+    assert_matches_fork(battle, ("move grassknot", "move splash"), "p1a", "p2a", False, result, 0)
+
+
+def test_hit_counts_and_stops_drawn_without_a_name():
+    def reason(attacker, target, move, actions=()):
+        battle = make_battle("gen9singles", attacker, target)
+        out = pikapro.query_hits(
+            battle.format, *battle.arrays(), extra_from_battle(battle), [(0, "p1a", move, "p2a", False, list(actions))]
+        )
+        assert out["status"] == ["unsupported"], (out["status"], out["reason"])
+        return out["reason"][0]
+
+    maushold = solo("Maushold", "Technician", "Population Bomb", "Double Kick")
+    dice = maushold.replace("Maushold", "Maushold @ Loaded Dice", 1)
+    spore = solo("Vileplume", "Effect Spore", "Splash")
+    bird = solo("Toucannon", "Keen Eye", "Beak Blast", "Splash")
+    assert reason(dice, gardevoir(), "Population Bomb") == "variable_multihit"
+    assert reason(maushold, spore, "Population Bomb") == "effect_spore"
+    blast = [("p2a", ("move", "Beak Blast", "p1a"))]
+    assert reason(maushold, bird, "Double Kick", blast) == "earlier_action"
 
 
 def test_round_trip_order_1000_turns():

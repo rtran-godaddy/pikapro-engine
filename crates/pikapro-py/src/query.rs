@@ -12,7 +12,7 @@ use pikapro::query::{
 };
 use pikapro::state::{MAX_TEAM, MoveResult, Position, SideId};
 use pikapro::{Gimmick, SlotAction};
-use pikapro_data::{Dex, MoveId, Type, TypeSet};
+use pikapro_data::{Dex, MoveId, Nature, Stats, Type, TypeSet};
 
 use crate::python::{PySlotAction, err, format_arg};
 
@@ -168,6 +168,10 @@ fn parse_move_id(obj: &Bound<'_, PyAny>, dex: &Dex) -> PyResult<MoveId> {
 
 fn parse_type(obj: &Bound<'_, PyAny>) -> PyResult<Type> {
     if let Ok(name) = obj.extract::<String>() {
+        // The typeless type a Pokemon has after Burn Up is not a set's.
+        if name.eq_ignore_ascii_case("unknown") || name == Type::Unknown.name() {
+            return Ok(Type::Unknown);
+        }
         return Type::from_name(&name).ok_or_else(|| PyValueError::new_err(format!("unknown type {name:?}")));
     }
     if let Ok(v) = obj.extract::<isize>() {
@@ -208,6 +212,27 @@ fn parse_gimmick(obj: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Gimmick>> {
     }
 }
 
+fn parse_type_set(v: &Bound<'_, PyAny>, name: &str) -> PyResult<TypeSet> {
+    let mut types = Vec::new();
+    for item in v.try_iter()? {
+        types.push(parse_type(&item?)?);
+    }
+    match types.as_slice() {
+        [t1] => Ok(TypeSet::mono(*t1)),
+        [t1, t2] => Ok(TypeSet::dual(*t1, *t2)),
+        _ => Err(PyValueError::new_err(format!("{name} must have 1 or 2 types"))),
+    }
+}
+
+/// Six numbers, `[hp, atk, def, spa, spd, spe]`.
+fn parse_spread(v: &Bound<'_, PyAny>, name: &str) -> PyResult<Stats<u8>> {
+    let n = v.extract::<Vec<u8>>()?;
+    let [hp, atk, def, spa, spd, spe] = n[..] else {
+        return Err(PyValueError::new_err(format!("{name} must have 6 values")));
+    };
+    Ok(Stats::new(hp, atk, def, spa, spd, spe))
+}
+
 fn parse_pokemon_extra(d: &Bound<'_, PyDict>, dex: &Dex, active_per_side: usize) -> PyResult<PokemonExtra> {
     let mut ex = PokemonExtra::default();
     let get = |k: &str| -> PyResult<Option<Bound<'_, PyAny>>> { Ok(d.get_item(k)?.filter(|v| !v.is_none())) };
@@ -224,19 +249,30 @@ fn parse_pokemon_extra(d: &Bound<'_, PyDict>, dex: &Dex, active_per_side: usize)
     if let Some(v) = get("protean_used")? {
         ex.protean_used = Some(v.extract::<bool>()?);
     }
-    if let Some(v) = get("choice_lock")? {
-        ex.choice_lock = Some(parse_move_id(&v, dex)?);
+    if let Some(v) = d.get_item("choice_lock")? {
+        ex.choice_lock = Some(if v.is_none() { None } else { Some(parse_move_id(&v, dex)?) });
+    }
+    if let Some(v) = get("pre_tera_types")? {
+        ex.pre_tera_types = Some(parse_type_set(&v, "pre_tera_types")?);
+    }
+    if let Some(v) = get("evs")? {
+        ex.evs = Some(parse_spread(&v, "evs")?);
+    }
+    if let Some(v) = get("ivs")? {
+        ex.ivs = Some(parse_spread(&v, "ivs")?);
+    }
+    if let Some(v) = get("nature")? {
+        let name = v.extract::<String>()?;
+        let nature = Nature::from_name(&name);
+        ex.nature = Some(nature.ok_or_else(|| PyValueError::new_err(format!("unknown nature {name:?}")))?);
+    }
+    if let Some(v) = get("transform_species")? {
+        let name = v.extract::<String>()?;
+        let species = dex.species_by_name(&name);
+        ex.transform_species = Some(species.ok_or_else(|| PyValueError::new_err(format!("unknown species {name:?}")))?);
     }
     if let Some(v) = get("original_types")? {
-        let mut types = Vec::new();
-        for item in v.try_iter()? {
-            types.push(parse_type(&item?)?);
-        }
-        match types.as_slice() {
-            [t1] => ex.original_types = Some(TypeSet::mono(*t1)),
-            [t1, t2] => ex.original_types = Some(TypeSet::dual(*t1, *t2)),
-            _ => return Err(PyValueError::new_err("original_types must have 1 or 2 types")),
-        }
+        ex.original_types = Some(parse_type_set(&v, "original_types")?);
     }
     if let Some(v) = d.get_item("added_type")? {
         ex.added_type = Some(if v.is_none() { None } else { Some(parse_type(&v)?) });

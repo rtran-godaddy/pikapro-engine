@@ -273,6 +273,19 @@ order = pikapro.query_order(
     functions refuse a declared action other than the move a Pokémon is locked
     into (`locked_into_other_move`), and `query_order` any move of a
     recharging one (`must_recharge`: declare `"pass"`).
+  - `extra` also carries, per Pokémon, what a few hits read and no row holds:
+    `pre_tera_types` (a Terastallized user), `evs`, `ivs` and `nature` (a
+    forme change during the move: Stance Change, Gulp Missile, or Disguise and
+    Ice Face under a multi-hit move), `transform_species` (a transformed user
+    or target) and `added_type` (`None` for none; needed when a Pokémon on the
+    board knows Trick-or-Treat or Forest's Curse). `choice_lock` is `None` for
+    a Pokémon that is not locked; `Battle.state()` reports a move there even
+    then, so take it from the lock the volatiles or ability show.
+  - A move that picks a random foe (Struggle, Outrage, Uproar, ...) is rolled
+    against the queried one.
+  - Hits that end on a draw no outcome names are `unsupported`: Loaded Dice
+    Population Bomb (`variable_multihit`) and a multi-hit contact move into
+    Effect Spore (`effect_spore`).
   - A two-turn move that only starts to charge is `stopped` (`charging`), and
     Future Sight and Doom Desire are `unsupported` (`delayed_damage`).
 - `query_order` resolves and sorts the opening-turn actions deterministically,
