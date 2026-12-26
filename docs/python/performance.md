@@ -169,6 +169,21 @@ second:
 | `gen9doublescustomgame` | 26.6 → 76.7 (2.9×) <!-- bench: showdown-server gen9doubles 1 pair; 2026-11-08, Apple M4 Pro (12 cores, 24 GB) macOS, the 0.1.0 release tree, `crates/pikapro-showdown-server/tests/python/throughput.py --format gen9doublescustomgame --battles 300`, Showdown's server (a5df827) then `pikapro-showdown-server` (release-server, `--max-lines-per-second 0`), median of 3 --> | 34.3 → 350 (10.2×) <!-- bench: showdown-server gen9doubles 4x8; 2026-11-08, Apple M4 Pro (12 cores, 24 GB) macOS, the 0.1.0 release tree, `crates/pikapro-showdown-server/tests/python/throughput.py --format gen9doublescustomgame --battles 300 --pairs 4 --concurrent 8`, Showdown's server (a5df827) then `pikapro-showdown-server` (release-server, `--max-lines-per-second 0`), median of 3 --> |
 | `gen9customgame` | 15.6 → 46.2 (3.0×) <!-- bench: showdown-server gen9singles 1 pair; 2026-11-08, Apple M4 Pro (12 cores, 24 GB) macOS, the 0.1.0 release tree, `crates/pikapro-showdown-server/tests/python/throughput.py --format gen9customgame --battles 300`, Showdown's server (a5df827) then `pikapro-showdown-server` (release-server, `--max-lines-per-second 0`), median of 3 --> | 24.2 → 231 (9.6×) <!-- bench: showdown-server gen9singles 4x8; 2026-11-08, Apple M4 Pro (12 cores, 24 GB) macOS, the 0.1.0 release tree, `crates/pikapro-showdown-server/tests/python/throughput.py --format gen9customgame --battles 300 --pairs 4 --concurrent 8`, Showdown's server (a5df827) then `pikapro-showdown-server` (release-server, `--max-lines-per-second 0`), median of 3 --> |
 
+## Battle checkpoints
+
+Checkpoint size, save time and restore time from Python
+(`Battle.checkpoint()` / `Battle.from_checkpoint()`), across 30 seeded
+`championsvgc` battles (20 repetitions each, `release-py` build):
+
+| stage | `log` | size (median / max) | save (median / max) | restore (median / max) |
+|---|---|---|---|---|
+| early (turn 1) | `True` | 4,087 B / 4,124 B | 13.7 µs / 17.2 µs | 28.0 µs / 31.9 µs |
+| middle | `True` | 5,478 B / 7,088 B | 20.2 µs / 28.1 µs | 37.2 µs / 48.4 µs |
+| late (end) | `True` | 6,593 B / 10,093 B | 25.4 µs / 40.8 µs | 44.0 µs / 69.4 µs |
+| early (turn 1) | `False` | 3,893 B / 3,897 B | 12.7 µs / 16.0 µs | 26.6 µs / 34.3 µs |
+| middle | `False` | 3,945 B / 3,994 B | 12.9 µs / 15.7 µs | 27.0 µs / 30.8 µs |
+| late (end) | `False` | 3,954 B / 3,966 B | 12.9 µs / 15.2 µs | 26.8 µs / 29.3 µs |
+
 ## How these were measured
 
 Every figure is the median of three runs on an Apple M4 Pro (12 cores,

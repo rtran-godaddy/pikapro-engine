@@ -148,20 +148,20 @@ pub(crate) fn chance_of(effect: &'static str, user: Position) -> Label {
 }
 
 #[derive(Clone, Debug)]
-struct Named {
-    name: OutcomeName,
-    came_up: u16,
-    set: u16,
-    impossible: u16,
-    overruled: u16,
-    why: &'static str,
+pub(crate) struct Named {
+    pub(crate) name: OutcomeName,
+    pub(crate) came_up: u16,
+    pub(crate) set: u16,
+    pub(crate) impossible: u16,
+    pub(crate) overruled: u16,
+    pub(crate) why: &'static str,
 }
 
 #[derive(Clone, Debug)]
-struct Drawn {
-    turn: u16,
-    label: Label,
-    value: OutcomeValue,
+pub(crate) struct Drawn {
+    pub(crate) turn: u16,
+    pub(crate) label: Label,
+    pub(crate) value: OutcomeValue,
 }
 
 /// Captures raw move damage (before capping at the target's HP or substitute
@@ -178,9 +178,9 @@ pub(crate) struct QueryDamageCapture {
 /// either has none of this (`Battle::outcomes` is `None`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Outcomes {
-    names: Vec<Named>,
-    record: Option<Vec<Drawn>>,
-    damage_capture: Option<QueryDamageCapture>,
+    pub(crate) names: Vec<Named>,
+    pub(crate) record: Option<Vec<Drawn>>,
+    pub(crate) damage_capture: Option<QueryDamageCapture>,
 }
 
 /// The name that decided a draw, to report that its result did nothing.
@@ -259,9 +259,9 @@ impl Outcomes {
     }
 }
 
-const CERTAIN: &str = "the opposite is certain here";
-const RANGE: &str = "outside what can be drawn here";
-const NO_EFFECT: &str = "it came off but had no effect on the target";
+pub(crate) const CERTAIN: &str = "the opposite is certain here";
+pub(crate) const RANGE: &str = "outside what can be drawn here";
+pub(crate) const NO_EFFECT: &str = "it came off but had no effect on the target";
 
 // Every draw site that has a name goes through one of these. Each makes the
 // draw first, whatever is named, and only then looks for a name: a battle

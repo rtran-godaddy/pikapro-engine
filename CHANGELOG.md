@@ -8,6 +8,11 @@ package has its own [changelog](crates/pikapro-py/CHANGELOG.md).
 
 ### Added
 
+- `pikapro::checkpoint` (`Battle::checkpoint`, `Battle::from_checkpoint`,
+  `CheckpointError`, `CHECKPOINT_FORMAT_VERSION`,
+  `CHECKPOINT_RULES_VERSION`, `data_fingerprint`): save a complete battle
+  to versioned, checksummed bytes and restore it in another process
+  without replaying from the start.
 - `pikapro::query`: read-only damage-roll (`query_hit`) and opening-turn
   action-order (`query_order`) queries on a scratch `Board` rebuilt from
   `arrays()` rows or a `BattleState` plus optional `BoardExtra` facts.

@@ -92,6 +92,7 @@
 #![warn(missing_docs)]
 
 pub mod battle;
+pub mod checkpoint;
 pub mod choice;
 pub mod event;
 pub mod format;
@@ -112,6 +113,7 @@ pub mod util;
 pub use pikapro_data as data;
 
 pub use battle::{Battle, BattleOptions, Progress};
+pub use checkpoint::{CHECKPOINT_FORMAT_VERSION, CHECKPOINT_RULES_VERSION, CheckpointError};
 pub use choice::{Choice, ChoiceError, SlotAction, Target, TeamOrder};
 pub use event::{BattleEvent, EventLog};
 pub use format::{Clauses, Format, GameType, Gimmick, Gimmicks, LevelRule, Mechanics, StatSystem, TeamPreview};

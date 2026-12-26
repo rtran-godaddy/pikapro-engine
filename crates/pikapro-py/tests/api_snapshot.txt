@@ -25,12 +25,14 @@ class ActionSpace(format)
 class Battle(format, teams, seed=None, *, log=True, players=None)
     action_mask(self, /, side)
     arrays(self, /)
+    checkpoint(self, /)
     choice_index(self, /, side, choice)
     event_count: attribute
     events(self, /, start=0)
     forfeit(self, /, side)
     fork(self, /, seed=None, outcomes=None)
     format: attribute
+    from_checkpoint(data)
     header(self, /)
     legal_actions(self, /, side)
     legal_choices(self, /, side)
@@ -79,6 +81,7 @@ class BattlePool(format, teams, n, seed=0, threads=None, *, log=False, autoreset
     step(self, /, actions)
     take_errors(self, /)
     threads: attribute
+CHECKPOINT_FORMAT_VERSION: int = 1
 class Choice()
     __str__(self, /)
     actions: attribute

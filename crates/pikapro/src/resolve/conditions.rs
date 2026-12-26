@@ -63,7 +63,7 @@ type MonKey = (SideId, u8);
 
 /// The `trapped_by` of a `trapped` volatile linked to no `trapper` (No
 /// Retreat's): no Pokémon has this id.
-const NOT_LINKED: MonKey = (SideId::P1, u8::MAX);
+pub(crate) const NOT_LINKED: MonKey = (SideId::P1, u8::MAX);
 
 fn key(battle: &Battle, pos: Position) -> MonKey {
     (pos.side, battle.state.side(pos.side).team[pos.slot as usize].id)

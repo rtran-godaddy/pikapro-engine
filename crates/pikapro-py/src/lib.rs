@@ -19,6 +19,7 @@
 //!   --workspace` and `cargo clippy --workspace` work on machines without
 //!   a Python toolchain.
 
+pub mod checkpoint;
 pub mod game;
 pub mod owed;
 pub mod value;

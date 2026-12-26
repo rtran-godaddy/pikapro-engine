@@ -342,7 +342,7 @@ impl Battle {
     }
 
     /// Recomputes the cached legal actions after the requests changed.
-    fn refresh_legal(&mut self) {
+    pub(crate) fn refresh_legal(&mut self) {
         // Filled in a local pair and copied in once (returned by value,
         // each side's would be copied out of `legal_actions` and again into
         // place).

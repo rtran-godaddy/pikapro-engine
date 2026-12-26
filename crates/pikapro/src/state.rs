@@ -163,7 +163,7 @@ pub struct Volatiles {
 /// long as there are flags can't fill (the assert below keeps it so when a
 /// flag is added). 79 fills the padding the `u128` already costs, so
 /// `Volatiles` is 96 bytes.
-const ORDER_CAPACITY: usize = 79;
+pub(crate) const ORDER_CAPACITY: usize = 79;
 
 const _: () = assert!(Volatiles::ALL.count_ones() as usize <= ORDER_CAPACITY);
 
@@ -402,7 +402,7 @@ impl Volatiles {
     // range (`resolve::events::volatile_owner`): a new range goes there too.
 
     /// Every flag above (a test checks it against this file).
-    const ALL: u128 = Self::PROTECT
+    pub(crate) const ALL: u128 = Self::PROTECT
         | Self::FLINCH
         | Self::CONFUSION
         | Self::MUST_RECHARGE
@@ -529,6 +529,15 @@ impl Volatiles {
     /// The present volatiles (single flags), oldest first.
     pub fn in_order(&self) -> impl Iterator<Item = u128> + '_ {
         self.order.iter().map(|&i| 1 << i)
+    }
+
+    pub(crate) fn checkpoint_parts(&self) -> (u128, &[u8]) {
+        let Volatiles { bits, order } = self;
+        (*bits, &order[..])
+    }
+
+    pub(crate) fn from_checkpoint_parts(bits: u128, order: StackVec<u8, ORDER_CAPACITY>) -> Volatiles {
+        Volatiles { bits, order }
     }
 }
 
@@ -1114,6 +1123,14 @@ impl EndlessState {
 
     pub(crate) fn set_pending_staleness(&mut self, value: Staleness) {
         self.set(Self::PENDING, value);
+    }
+
+    pub(crate) const fn raw(self) -> u8 {
+        self.0
+    }
+
+    pub(crate) const fn from_raw(raw: u8) -> EndlessState {
+        EndlessState(raw)
     }
 }
 

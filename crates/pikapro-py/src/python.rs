@@ -1287,6 +1287,38 @@ impl PyBattle {
         Ok(())
     }
 
+    /// Saves the complete battle (state, RNG, pending choices, mid-turn
+    /// queue, named outcomes, event log, team sheets, player names,
+    /// remembered PP and refused choices) to a versioned byte checkpoint.
+    /// Saving does not change the battle. Contains both sides' hidden
+    /// information.
+    fn checkpoint<'py>(&self, py: Python<'py>) -> Bound<'py, pyo3::types::PyBytes> {
+        pyo3::types::PyBytes::new(py, &self.game.checkpoint())
+    }
+
+    /// Restores a `Battle` saved by `Battle.checkpoint()`. Only checkpoints
+    /// from the same checkpoint format version, engine version, rules version
+    /// and game data are accepted; incompatible, damaged, cut-off or invalid
+    /// bytes raise `ValueError`.
+    #[classmethod]
+    fn from_checkpoint(_cls: &Bound<'_, pyo3::types::PyType>, data: &Bound<'_, PyAny>) -> PyResult<PyBattle> {
+        let owned;
+        let bytes: &[u8] = if let Ok(b) = data.cast::<pyo3::types::PyBytes>() {
+            b.as_bytes()
+        } else if let Ok(ba) = data.cast::<pyo3::types::PyByteArray>() {
+            owned = ba.to_vec();
+            &owned
+        } else if data.is_instance_of::<pyo3::types::PyMemoryView>() {
+            let b = data.call_method0("tobytes")?;
+            owned = b.cast::<pyo3::types::PyBytes>()?.as_bytes().to_vec();
+            &owned
+        } else {
+            return Err(PyTypeError::new_err("checkpoint data must be bytes"));
+        };
+        let game = Game::from_checkpoint(bytes).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(PyBattle { game })
+    }
+
     /// A copy. Without `seed` it continues with the same random stream
     /// (identical future); with one, its future randomness comes from
     /// `seed` (a determinised rollout). `outcomes` names outcomes for the
@@ -2296,6 +2328,7 @@ fn _pikapro(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("TERRAIN_CODES", arrays::TERRAIN_CODES.to_vec())?;
     m.add("REQUEST_CODES", arrays::REQUEST_CODES.to_vec())?;
     m.add("VOLATILE_NAMES", crate::volatiles::volatile_names())?;
+    m.add("CHECKPOINT_FORMAT_VERSION", pikapro::CHECKPOINT_FORMAT_VERSION)?;
     crate::rl::register(m)?;
     crate::view::register(m)?;
     crate::session::register(m)?;
