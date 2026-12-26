@@ -13,7 +13,7 @@
 //! ([`CHECKPOINT_FORMAT_VERSION`]), the same engine version
 //! (`CARGO_PKG_VERSION`), the same rules version ([`CHECKPOINT_RULES_VERSION`])
 //! and the same game data (checked by a fingerprint of the Gen 9 and Champions
-//! dex tables and regulation tables). A rules change made without bumping the
+//! dex tables, the type chart, natures and regulation tables). A rules change made without bumping the
 //! crate version or [`CHECKPOINT_RULES_VERSION`] is not detected.
 //!
 //! # Security
@@ -107,8 +107,8 @@ impl fmt::Display for CheckpointError {
 
 impl std::error::Error for CheckpointError {}
 
-/// A 64-bit fingerprint of the compiled game data (Gen 9 and Champions dexes
-/// and regulations). Checkpoints embed this so a build with changed game data
+/// A 64-bit fingerprint of the compiled game data (Gen 9 and Champions dexes,
+/// type chart, natures and regulations). Checkpoints embed this so a build with changed game data
 /// refuses older checkpoints.
 pub fn data_fingerprint() -> u64 {
     codec::data_fingerprint()

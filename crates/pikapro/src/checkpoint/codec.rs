@@ -2,7 +2,11 @@
 
 use std::sync::OnceLock;
 
-use pikapro_data::{Dex, GenderRule, MoveCategory, MoveTarget, Nonstandard, Regulation, StatusId, TeraType};
+use pikapro_data::{
+    AbilityData, AbilitySlots, Dex, Effectiveness, EventHandler, Fraction, GenderRule, ItemData, MoveCategory,
+    MoveData, MoveTarget, Nature, Nonstandard, Regulation, RegulationInfo, RegulationShowdownFormat, Secondary,
+    SelfSwitch, SpeciesData, Stat, StatBoosts, StatusId, TeraType, Type, TypeSet,
+};
 
 use super::{CHECKPOINT_FORMAT_VERSION, CHECKPOINT_RULES_VERSION, CheckpointError};
 
@@ -449,189 +453,328 @@ fn hash_status_id(h: &mut Fnv64, s: Option<StatusId>) {
     });
 }
 
-fn hash_boosts(h: &mut Fnv64, b: Option<pikapro_data::StatBoosts>) {
+fn hash_type(h: &mut Fnv64, ty: Option<Type>) {
+    h.u8(ty.map_or(255, |t| t as u8));
+}
+
+fn hash_strs(h: &mut Fnv64, strs: &[&str]) {
+    h.u32(strs.len() as u32);
+    for s in strs {
+        h.str(s);
+    }
+}
+
+fn hash_boosts(h: &mut Fnv64, b: Option<StatBoosts>) {
     match b {
         None => h.u8(0),
-        Some(b) => {
+        Some(StatBoosts { stages, order }) => {
             h.u8(1);
-            for s in b.stages {
+            for s in stages {
                 h.u8(s as u8);
             }
-            for o in b.order {
+            for o in order {
                 h.u8(o as u8);
             }
         }
     }
 }
 
-fn hash_dex(h: &mut Fnv64, dex: &Dex) {
-    h.str(dex.name);
-    h.u32(dex.species.len() as u32);
-    for sp in dex.species {
-        h.str(sp.name);
-        h.u16(sp.num as u16);
-        h.u8(sp.types.primary as u8);
-        h.u8(sp.types.secondary.map_or(255, |t| t as u8));
-        h.bytes(&sp.base_stats.0);
-        h.u16(sp.abilities.primary.0);
-        h.u16(sp.abilities.secondary.map_or(u16::MAX, |a| a.0));
-        h.u16(sp.abilities.hidden.map_or(u16::MAX, |a| a.0));
-        h.u16(sp.abilities.special.map_or(u16::MAX, |a| a.0));
-        h.u16(sp.weight_hg);
-        match sp.gender {
-            GenderRule::Male => h.u8(0),
-            GenderRule::Female => h.u8(1),
-            GenderRule::Genderless => h.u8(2),
-            GenderRule::Ratio { male_per_mille } => {
-                h.u8(3);
-                h.u16(male_per_mille);
-            }
-        }
-        h.u16(sp.base_species.0);
-        h.str(sp.forme);
-        h.u32(sp.required_items.len() as u32);
-        for item in sp.required_items {
-            h.u16(item.0);
-        }
-        h.u8(u8::from(sp.battle_only));
-        h.u8(match sp.required_tera_type {
-            None => 0,
-            Some(TeraType::Type(t)) => 1 + t as u8,
-            Some(TeraType::Stellar) => 255,
-        });
-        h.u16(sp.max_hp.unwrap_or(0));
-        h.u8(u8::from(sp.nfe) | (u8::from(sp.paradox) << 1));
-        hash_nonstandard(h, sp.nonstandard);
-    }
+// The rows are destructured without `..`, so that a new data field fails to
+// compile here until it is hashed.
 
-    h.u32(dex.moves.len() as u32);
-    for mv in dex.moves {
-        h.str(mv.name);
-        h.u16(mv.num as u16);
-        h.u8(mv.ty as u8);
-        h.u8(match mv.category {
-            MoveCategory::Physical => 0,
-            MoveCategory::Special => 1,
-            MoveCategory::Status => 2,
-        });
-        h.u8(mv.base_power);
-        h.u8(mv.pp);
-        h.u8(match mv.target {
-            MoveTarget::Normal => 0,
-            MoveTarget::AdjacentFoe => 1,
-            MoveTarget::AdjacentAlly => 2,
-            MoveTarget::AdjacentAllyOrSelf => 3,
-            MoveTarget::Any => 4,
-            MoveTarget::AllAdjacentFoes => 5,
-            MoveTarget::AllAdjacent => 6,
-            MoveTarget::User => 7,
-            MoveTarget::Allies => 8,
-            MoveTarget::AllySide => 9,
-            MoveTarget::FoeSide => 10,
-            MoveTarget::All => 11,
-            MoveTarget::RandomNormal => 12,
-            MoveTarget::AllyTeam => 13,
-            MoveTarget::Scripted => 14,
-        });
-        h.u8(mv.accuracy.unwrap_or(255));
-        h.u8(mv.priority as u8);
-        h.u64(mv.flags.0);
-        h.u8(mv.crit_ratio);
-        match mv.multihit {
+fn hash_species(h: &mut Fnv64, species: &SpeciesData) {
+    let SpeciesData {
+        name,
+        num,
+        types,
+        base_stats,
+        abilities,
+        weight_hg,
+        gender,
+        base_species,
+        forme,
+        required_items,
+        battle_only,
+        required_tera_type,
+        max_hp,
+        nfe,
+        paradox,
+        nonstandard,
+    } = *species;
+    h.str(name);
+    h.u16(num as u16);
+    let TypeSet { primary, secondary } = types;
+    h.u8(primary as u8);
+    hash_type(h, secondary);
+    h.bytes(&base_stats.0);
+    let AbilitySlots { primary, secondary, hidden, special } = abilities;
+    h.u16(primary.0);
+    for slot in [secondary, hidden, special] {
+        h.u16(slot.map_or(u16::MAX, |a| a.0));
+    }
+    h.u16(weight_hg);
+    match gender {
+        GenderRule::Male => h.u8(0),
+        GenderRule::Female => h.u8(1),
+        GenderRule::Genderless => h.u8(2),
+        GenderRule::Ratio { male_per_mille } => {
+            h.u8(3);
+            h.u16(male_per_mille);
+        }
+    }
+    h.u16(base_species.0);
+    h.str(forme);
+    h.u32(required_items.len() as u32);
+    for item in required_items {
+        h.u16(item.0);
+    }
+    h.u8(u8::from(battle_only));
+    h.u8(match required_tera_type {
+        None => 0,
+        Some(TeraType::Type(t)) => 1 + t as u8,
+        Some(TeraType::Stellar) => 255,
+    });
+    h.u16(max_hp.unwrap_or(0));
+    h.u8(u8::from(nfe) | (u8::from(paradox) << 1));
+    hash_nonstandard(h, nonstandard);
+}
+
+fn hash_secondary(h: &mut Fnv64, secondary: &Secondary) {
+    let Secondary { chance, status, volatile_status, boosts, self_boosts, unmodelled } = *secondary;
+    h.u8(chance);
+    hash_status_id(h, status);
+    h.str(volatile_status.unwrap_or(""));
+    hash_boosts(h, boosts);
+    hash_boosts(h, self_boosts);
+    hash_strs(h, unmodelled);
+}
+
+fn hash_move(h: &mut Fnv64, mv: &MoveData) {
+    let MoveData {
+        name,
+        num,
+        ty,
+        category,
+        base_power,
+        accuracy,
+        pp,
+        priority,
+        target,
+        flags,
+        crit_ratio,
+        multihit,
+        drain,
+        recoil,
+        heal,
+        status,
+        volatile_status,
+        boosts,
+        self_boosts,
+        self_volatile,
+        secondaries,
+        self_switch,
+        force_switch,
+        ohko,
+        self_destruct,
+        side_condition,
+        slot_condition,
+        weather,
+        terrain,
+        pseudo_weather,
+        nonstandard,
+        unmodelled,
+    } = *mv;
+    h.str(name);
+    h.u16(num as u16);
+    h.u8(ty as u8);
+    h.u8(match category {
+        MoveCategory::Physical => 0,
+        MoveCategory::Special => 1,
+        MoveCategory::Status => 2,
+    });
+    h.u8(base_power);
+    h.u8(pp);
+    h.u8(match target {
+        MoveTarget::Normal => 0,
+        MoveTarget::AdjacentFoe => 1,
+        MoveTarget::AdjacentAlly => 2,
+        MoveTarget::AdjacentAllyOrSelf => 3,
+        MoveTarget::Any => 4,
+        MoveTarget::AllAdjacentFoes => 5,
+        MoveTarget::AllAdjacent => 6,
+        MoveTarget::User => 7,
+        MoveTarget::Allies => 8,
+        MoveTarget::AllySide => 9,
+        MoveTarget::FoeSide => 10,
+        MoveTarget::All => 11,
+        MoveTarget::RandomNormal => 12,
+        MoveTarget::AllyTeam => 13,
+        MoveTarget::Scripted => 14,
+    });
+    h.u8(accuracy.unwrap_or(255));
+    h.u8(priority as u8);
+    h.u64(flags.0);
+    h.u8(crit_ratio);
+    match multihit {
+        None => h.u8(0),
+        Some((a, b)) => {
+            h.u8(1);
+            h.u8(a);
+            h.u8(b);
+        }
+    }
+    for frac in [drain, recoil, heal] {
+        match frac {
             None => h.u8(0),
-            Some((a, b)) => {
+            Some(Fraction { numerator, denominator }) => {
                 h.u8(1);
-                h.u8(a);
-                h.u8(b);
+                h.u8(numerator);
+                h.u8(denominator);
             }
-        }
-        for frac in [mv.drain, mv.recoil, mv.heal] {
-            match frac {
-                None => h.u8(0),
-                Some(f) => {
-                    h.u8(1);
-                    h.u8(f.numerator);
-                    h.u8(f.denominator);
-                }
-            }
-        }
-        hash_status_id(h, mv.status);
-        h.str(mv.volatile_status.unwrap_or(""));
-        hash_boosts(h, mv.boosts);
-        hash_boosts(h, mv.self_boosts);
-        h.str(mv.self_volatile.unwrap_or(""));
-        h.u32(mv.secondaries.len() as u32);
-        for sec in mv.secondaries {
-            h.u8(sec.chance);
-            hash_status_id(h, sec.status);
-            h.str(sec.volatile_status.unwrap_or(""));
-            hash_boosts(h, sec.boosts);
-            hash_boosts(h, sec.self_boosts);
-            h.u32(sec.unmodelled.len() as u32);
-            for u in sec.unmodelled {
-                h.str(u);
-            }
-        }
-        h.u8(match mv.self_switch {
-            None => 0,
-            Some(pikapro_data::SelfSwitch::Switch) => 1,
-            Some(pikapro_data::SelfSwitch::CopyVolatile) => 2,
-            Some(pikapro_data::SelfSwitch::ShedTail) => 3,
-        });
-        h.u8(u8::from(mv.force_switch) | (u8::from(mv.ohko) << 1) | (u8::from(mv.self_destruct) << 2));
-        for opt in [mv.side_condition, mv.slot_condition, mv.weather, mv.terrain, mv.pseudo_weather] {
-            h.str(opt.unwrap_or(""));
-        }
-        hash_nonstandard(h, mv.nonstandard);
-        h.u32(mv.unmodelled.len() as u32);
-        for u in mv.unmodelled {
-            h.str(u);
         }
     }
+    hash_status_id(h, status);
+    h.str(volatile_status.unwrap_or(""));
+    hash_boosts(h, boosts);
+    hash_boosts(h, self_boosts);
+    h.str(self_volatile.unwrap_or(""));
+    h.u32(secondaries.len() as u32);
+    for sec in secondaries {
+        hash_secondary(h, sec);
+    }
+    h.u8(match self_switch {
+        None => 0,
+        Some(SelfSwitch::Switch) => 1,
+        Some(SelfSwitch::CopyVolatile) => 2,
+        Some(SelfSwitch::ShedTail) => 3,
+    });
+    h.u8(u8::from(force_switch) | (u8::from(ohko) << 1) | (u8::from(self_destruct) << 2));
+    for opt in [side_condition, slot_condition, weather, terrain, pseudo_weather] {
+        h.str(opt.unwrap_or(""));
+    }
+    hash_nonstandard(h, nonstandard);
+    hash_strs(h, unmodelled);
+}
 
-    h.u32(dex.abilities.len() as u32);
-    for ab in dex.abilities {
-        h.str(ab.name);
-        h.u16(ab.num as u16);
-        h.u8(ab.flags.0);
-        hash_nonstandard(h, ab.nonstandard);
-        h.u128(ab.events.0);
-        h.u128(ab.events_prefixed.0);
-        h.u8(u8::from(ab.suppress_weather));
-        h.u32(ab.handlers.len() as u32);
-        for hd in ab.handlers {
-            h.u8(hd.event as u8);
-            h.u8(hd.prefix as u8);
-            h.u8(hd.order.unwrap_or(255));
-            h.u8(hd.priority as u8);
-            h.u8(hd.sub_order);
-            h.u8(u8::from(hd.via_start));
+fn hash_handlers(h: &mut Fnv64, handlers: &[EventHandler]) {
+    h.u32(handlers.len() as u32);
+    for handler in handlers {
+        let EventHandler { event, prefix, order, priority, sub_order, via_start } = *handler;
+        h.u8(event as u8);
+        h.u8(prefix as u8);
+        h.u8(order.unwrap_or(255));
+        h.u8(priority as u8);
+        h.u8(sub_order);
+        h.u8(u8::from(via_start));
+    }
+}
+
+fn hash_ability(h: &mut Fnv64, ability: &AbilityData) {
+    let AbilityData { name, num, flags, nonstandard, handlers, events, events_prefixed, suppress_weather } = *ability;
+    h.str(name);
+    h.u16(num as u16);
+    h.u8(flags.0);
+    hash_nonstandard(h, nonstandard);
+    h.u128(events.0);
+    h.u128(events_prefixed.0);
+    h.u8(u8::from(suppress_weather));
+    hash_handlers(h, handlers);
+}
+
+fn hash_item(h: &mut Fnv64, item: &ItemData) {
+    let ItemData {
+        name,
+        num,
+        fling_power,
+        is_berry,
+        is_gem,
+        is_choice,
+        mega,
+        nonstandard,
+        handlers,
+        events,
+        events_prefixed,
+        ignore_klutz,
+        is_primal_orb,
+        is_pokeball,
+        boosts,
+        plate,
+        is_z_crystal,
+    } = *item;
+    h.str(name);
+    h.u16(num as u16);
+    h.u8(fling_power.unwrap_or(255));
+    for flag in [is_berry, is_gem, is_choice, ignore_klutz, is_primal_orb, is_pokeball, is_z_crystal] {
+        h.u8(u8::from(flag));
+    }
+    h.u32(mega.len() as u32);
+    for &(from, to) in mega {
+        h.u16(from.0);
+        h.u16(to.0);
+    }
+    hash_nonstandard(h, nonstandard);
+    h.u128(events.0);
+    h.u128(events_prefixed.0);
+    hash_handlers(h, handlers);
+    hash_boosts(h, boosts);
+    hash_type(h, plate);
+}
+
+fn hash_dex(h: &mut Fnv64, dex: &Dex) {
+    // `names` only sorts the rows' names, which are hashed with the rows.
+    let Dex { name, species, moves, abilities, items, names: _ } = *dex;
+    h.str(name);
+    h.u32(species.len() as u32);
+    for row in species {
+        hash_species(h, row);
+    }
+    h.u32(moves.len() as u32);
+    for row in moves {
+        hash_move(h, row);
+    }
+    h.u32(abilities.len() as u32);
+    for row in abilities {
+        hash_ability(h, row);
+    }
+    h.u32(items.len() as u32);
+    for row in items {
+        hash_item(h, row);
+    }
+}
+
+fn hash_type_chart(h: &mut Fnv64, chart: &[[Effectiveness; Type::COUNT]; Type::COUNT]) {
+    for &e in chart.iter().flatten() {
+        match e {
+            Effectiveness::Immune => h.u8(0),
+            Effectiveness::Exp(n) => {
+                h.u8(1);
+                h.u8(n as u8);
+            }
         }
     }
+}
 
-    h.u32(dex.items.len() as u32);
-    for it in dex.items {
-        h.str(it.name);
-        h.u16(it.num as u16);
-        h.u8(it.fling_power.unwrap_or(255));
-        h.u8(u8::from(it.is_berry) | (u8::from(it.is_gem) << 1) | (u8::from(it.is_choice) << 2));
-        h.u32(it.mega.len() as u32);
-        for &(from, to) in it.mega {
-            h.u16(from.0);
-            h.u16(to.0);
+fn hash_natures(h: &mut Fnv64) {
+    for nature in Nature::ALL {
+        for stat in Stat::ALL {
+            h.u16(nature.multiplier_tenths(stat));
         }
-        hash_nonstandard(h, it.nonstandard);
-        h.u128(it.events.0);
-        h.u128(it.events_prefixed.0);
-        h.u32(it.handlers.len() as u32);
-        for hd in it.handlers {
-            h.u8(hd.event as u8);
-            h.u8(hd.prefix as u8);
-            h.u8(hd.order.unwrap_or(255));
-            h.u8(hd.priority as u8);
-            h.u8(hd.sub_order);
-            h.u8(u8::from(hd.via_start));
-        }
+    }
+}
+
+fn hash_regulation(h: &mut Fnv64, info: &RegulationInfo) {
+    let RegulationInfo { name, formats, bans } = *info;
+    h.str(name);
+    for format in formats {
+        let RegulationShowdownFormat { id, name, ruleset } = format;
+        h.str(id);
+        h.str(name);
+        hash_strs(h, ruleset);
+    }
+    h.u32(bans.len() as u32);
+    for ban in bans {
+        // `Ban` is non-exhaustive: its text covers a kind added later.
+        h.str(&format!("{ban:?}"));
     }
 }
 
@@ -641,41 +784,77 @@ pub(crate) fn data_fingerprint() -> u64 {
         let mut h = Fnv64::new();
         hash_dex(&mut h, &pikapro_data::gen9::DEX);
         hash_dex(&mut h, &pikapro_data::champions::DEX);
+        let chart = Type::ALL.map(|attacker| Type::ALL.map(|defender| attacker.against(defender)));
+        hash_type_chart(&mut h, &chart);
+        hash_natures(&mut h);
         h.u32(Regulation::ALL.len() as u32);
         for &r in Regulation::ALL {
-            let info = r.info();
-            h.str(info.name);
-            for f in &info.formats {
-                h.str(f.id);
-                h.str(f.name);
-            }
-            h.u32(info.bans.len() as u32);
-            for b in info.bans {
-                match *b {
-                    pikapro_data::Ban::Pokemon(s) => {
-                        h.u8(0);
-                        h.u16(s.0);
-                    }
-                    pikapro_data::Ban::BasePokemon(s) => {
-                        h.u8(1);
-                        h.u16(s.0);
-                    }
-                    pikapro_data::Ban::Move(m) => {
-                        h.u8(2);
-                        h.u16(m.0);
-                    }
-                    pikapro_data::Ban::Ability(a) => {
-                        h.u8(3);
-                        h.u16(a.0);
-                    }
-                    pikapro_data::Ban::Item(i) => {
-                        h.u8(4);
-                        h.u16(i.0);
-                    }
-                    _ => h.u8(255),
-                }
-            }
+            hash_regulation(&mut h, r.info());
         }
         h.0
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use pikapro_data::BoostId;
+    use pikapro_data::gen9::DEX;
+
+    use super::*;
+
+    fn hashed(f: impl FnOnce(&mut Fnv64)) -> u64 {
+        let mut h = Fnv64::new();
+        f(&mut h);
+        h.0
+    }
+
+    #[test]
+    fn every_item_field_changes_the_fingerprint() {
+        let base = DEX.items[0];
+        let handler = [EventHandler::new(pikapro_data::Event::Hit, pikapro_data::EventPrefix::Any)];
+        let handler: &'static [EventHandler] = Box::leak(Box::new(handler));
+        let mega = &[(pikapro_data::SpeciesId(1), pikapro_data::SpeciesId(2))];
+        let boosts = StatBoosts::new([1, 0, 0, 0, 0, 0, 0]);
+        let mut reordered = boosts;
+        reordered.order.swap(BoostId::Atk as usize, BoostId::Def as usize);
+        let changed = [
+            ItemData { name: "Other", ..base },
+            ItemData { num: base.num + 1, ..base },
+            ItemData { fling_power: Some(base.fling_power.unwrap_or(0) + 1), ..base },
+            ItemData { is_berry: !base.is_berry, ..base },
+            ItemData { is_gem: !base.is_gem, ..base },
+            ItemData { is_choice: !base.is_choice, ..base },
+            ItemData { mega, ..base },
+            ItemData { nonstandard: Some(Nonstandard::Unobtainable), ..base },
+            ItemData { handlers: handler, ..base },
+            ItemData { events: pikapro_data::EventSet(1 << 100), ..base },
+            ItemData { events_prefixed: pikapro_data::EventSet(1 << 100), ..base },
+            ItemData { ignore_klutz: !base.ignore_klutz, ..base },
+            ItemData { is_primal_orb: !base.is_primal_orb, ..base },
+            ItemData { is_pokeball: !base.is_pokeball, ..base },
+            ItemData { boosts: Some(boosts), ..base },
+            ItemData { boosts: Some(reordered), ..base },
+            ItemData { plate: Some(Type::Fire), ..base },
+            ItemData { plate: Some(Type::Water), ..base },
+            ItemData { is_z_crystal: !base.is_z_crystal, ..base },
+        ];
+        let mut hashes: Vec<u64> = changed.iter().map(|item| hashed(|h| hash_item(h, item))).collect();
+        hashes.push(hashed(|h| hash_item(h, &base)));
+        let count = hashes.len();
+        hashes.sort_unstable();
+        hashes.dedup();
+        assert_eq!(hashes.len(), count, "two different items hash the same");
+    }
+
+    #[test]
+    fn a_type_matchup_changes_the_fingerprint() {
+        let chart = Type::ALL.map(|a| Type::ALL.map(|d| a.against(d)));
+        let base = hashed(|h| hash_type_chart(h, &chart));
+        for e in [Effectiveness::Immune, Effectiveness::Exp(1), Effectiveness::Exp(-1)] {
+            let mut other = chart;
+            assert_eq!(other[Type::Normal as usize][Type::Normal as usize], Effectiveness::NEUTRAL);
+            other[Type::Normal as usize][Type::Normal as usize] = e;
+            assert_ne!(hashed(|h| hash_type_chart(h, &other)), base);
+        }
+    }
 }

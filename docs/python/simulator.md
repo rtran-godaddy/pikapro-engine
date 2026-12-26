@@ -330,7 +330,7 @@ explicit save and load calls cannot execute arbitrary code on load.
 version (`pikapro.CHECKPOINT_FORMAT_VERSION`, currently `1`), a rules
 version (`pikapro::CHECKPOINT_RULES_VERSION`), the engine crate version
 and a 64-bit fingerprint of the compiled game data (Gen 9 and Champions
-dexes and regulations), protected by a CRC-32 checksum.
+dexes, type chart, natures and regulations), protected by a CRC-32 checksum.
 `Battle.from_checkpoint` refuses each of these with a clear `ValueError`:
 
 - data that is not a pikapro battle checkpoint (including a Rust-only

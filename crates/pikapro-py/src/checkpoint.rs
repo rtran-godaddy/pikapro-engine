@@ -373,6 +373,11 @@ fn dec_changes(d: &mut Dec<'_>) -> Result<RequestChanges, CheckpointError> {
     })
 }
 
+// `OwnTeam` is `#[non_exhaustive]` in another crate, so it can't be
+// destructured without `..`. This fails to compile when it gets a second
+// field, until `enc_own_team` and `dec_own_team` save that too.
+const _: () = assert!(size_of::<OwnTeam>() == size_of::<StackVec<TeamMon, MAX_TEAM>>());
+
 fn enc_own_team(e: &mut Enc, own: &OwnTeam) {
     e.u8(own.mons.len() as u8);
     for mon in own.mons.iter() {
