@@ -30,17 +30,18 @@ mod effects;
 pub(crate) mod endless;
 mod field;
 mod handlers;
-mod moves;
+pub(crate) mod moves;
 mod protect;
-mod queue;
+pub(crate) mod queue;
 mod secondaries;
 mod status;
 mod switching;
-mod targeting;
+pub(crate) mod targeting;
 mod volatiles;
 
 // The damage formula's callbacks.
 mod power;
+pub(crate) use power::shell_side_arm_damage;
 
 // Multi-turn moves.
 mod multiturn;
@@ -81,7 +82,7 @@ pub(crate) use conditions::is_visibly_trapped;
 pub(crate) use field::{gravity, grounded};
 pub(crate) use multiturn::locked_move;
 
-pub(crate) use order::OrderState;
+pub(crate) use order::{OrderState, RunMoveOptions};
 pub(crate) use queue::Queue;
 pub(crate) use switching::queued_switch_ins;
 
@@ -121,7 +122,7 @@ pub(crate) fn resolve(battle: &mut Battle, requests: [Request; 2], choices: [Opt
 
 /// The choices become queued actions, sorted ahead of what is left of the
 /// queue (`commitChoices` between `updateSpeed` and `turnLoop`).
-fn add_choices(battle: &mut Battle, requests: [Request; 2], choices: [Option<Choice>; 2]) {
+pub(crate) fn add_choices(battle: &mut Battle, requests: [Request; 2], choices: [Option<Choice>; 2]) {
     // What is left of the queue (after a mid-turn switch request), set
     // aside; usually nothing, which needs no copy of the whole queue.
     let old = if battle.queue.is_empty() {
@@ -581,7 +582,7 @@ fn action_speed(battle: &Battle, speed: u32) -> i32 {
 /// a computation drew nothing and read no stored speed, so while the state
 /// doesn't change, computing it again gives the same speed and draws
 /// nothing.
-fn update_speed(battle: &mut Battle) -> u8 {
+pub(crate) fn update_speed(battle: &mut Battle) -> u8 {
     // Without a `ModifyBoost` or `ModifySpe` handler on the field, the
     // speeds need no events.
     let events =
@@ -1165,10 +1166,13 @@ pub(crate) fn spread_damage(
             amount = amount.max(1);
         }
     }
-    let mon = battle.state.at_mut(pos)?;
-    if mon.is_fainted() {
+    if battle.state.at(pos).is_none_or(|m| m.is_fainted()) {
         return Some(0);
     }
+    if msg == DamageSource::Move {
+        battle.record_query_damage(pos, amount);
+    }
+    let mon = battle.state.at_mut(pos)?;
     let dealt = amount.min(mon.hp as u32) as u16;
     mon.hp -= dealt;
     power::on_damage_dealt(mon, dealt, msg);

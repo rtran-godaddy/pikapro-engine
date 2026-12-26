@@ -30,7 +30,7 @@ const CRIT_MULT: [u32; 5] = [0, 24, 8, 2, 1];
 /// Showdown's `runMove`: aim, `BeforeMove`, pay PP, use the move, then
 /// report faints and check for a winner. `options` carries the queued
 /// action's `originalTarget` and `sourceEffect`.
-pub(super) fn run_move(
+pub(crate) fn run_move(
     battle: &mut Battle,
     user: Position,
     move_id: MoveId,

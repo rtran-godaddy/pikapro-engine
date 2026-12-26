@@ -7,6 +7,13 @@ crates have their own [changelog](../../CHANGELOG.md).
 
 ## Unreleased
 
+### Added
+
+- `pikapro.query_hits` and `pikapro.query_order`: read-only batched damage-roll
+  (all 16 rolls, raw damage before HP cap, per-roll KO) and opening-turn
+  action-order queries for boards described in `arrays()` columns plus `extra`
+  facts, running in Rust with the GIL released.
+
 ### Changed (breaking)
 
 - `validate` rejects 24 Pokémon in Reg M-C (`gen9championsvgc2026regmc`

@@ -213,6 +213,90 @@ move in any release, so
 decode them by name: `pikapro.volatiles(row[v0:v0 + 4])`, or
 `pikapro.VOLATILE_NAMES[bit]`.
 
+## Board queries
+
+`pikapro.query_hits` and `pikapro.query_order` answer read-only questions
+about a batch of complete boards described in the `arrays()` columns
+(plus optional `extra` facts those columns do not carry), using the
+engine's own move pipeline and action queue with the GIL released and
+without advancing a battle.
+
+```python
+p, s, f = battle.arrays()
+hits = pikapro.query_hits(
+    "gen9singles", p, s, f, extra,
+    [(0, "p1a", "Hyper Voice", "p2a", False)],
+)
+# hits["status"], hits["reason"], hits["damage"] (H, 16), hits["hp_before"] (H,), hits["ko"] (H, 16)
+
+order = pikapro.query_order(
+    "gen9singles", p, s, f, extra,
+    [("p1a", ("move", "Tailwind")), ("p2a", ("move", "Dragon Claw", "p1a"))],
+)
+# order["status"], order["reason"], order["actions"][board]
+```
+
+- `extra` supplies per-board facts missing from `arrays()` (`times_attacked`,
+  `supreme_overlord`, `disguise_busted`, `protean_used`, `choice_lock`,
+  `original_types`, `added_type`, `stellar_boosted`, `substitute_hp` /
+  `substitute_hp_halves`, `unburden`, `active_move_actions`, `move_last_turn`,
+  `paradox_stat`, `slow_start`, `fury_cutter`, `rollout_hits`, `metronome_move`,
+  `metronome_count`, `stockpile_layers`, `helping_hand`, `used_moves`,
+  `ate_berry`, `hurt_this_turn`, `damaged_by`, `stats_lowered_this_turn`,
+  `counter_damage`, `mirror_coat_damage`, side `fainted_last_turn`, and field
+  `last_successful_move` / `echoed_voice`). A fact a query needs that was not
+  supplied returns `status="unsupported"` with its name in `reason`.
+- `query_hits` runs `run_move` on a scratch copy with named outcomes for all
+  16 damage rolls (`85..=100`), returning raw damage before capping at target
+  HP and per-roll KO booleans.
+- The board is the start of a turn, and declared actions are never played:
+  the engine's sort only says which of them are still to come when the
+  queried move runs. The rolls are for the board as given, so earlier damage,
+  boosts, weather and the like belong in the board.
+  - `status="needs_action"`: an action the result depends on was not declared.
+    The target's for `Sucker Punch`, `Thunderclap`, `Upper Hand`, `Payback`,
+    `Bolt Beak` and `Fishious Rend`; every other active Pokémon's for Analytic
+    and `Round`; the ally's for a Pledge move; the target's while it is in
+    the air or underground (`semi_invulnerable`).
+  - `status="unsupported"`: a declared switch (`switch`) or Terastallization
+    (`terastallize`); a tie in order with a Pokémon whose turn matters
+    (`speed_tie`); Quick Claw or Quick Draw that could change that order
+    (`order_chance`); two different Pledge moves (`pledge_combo`); or an
+    earlier action that would change this hit (`earlier_action`: a protecting,
+    redirecting or ally-boosting move, and damage before moves such as
+    `Avalanche`, `Assurance`, `Counter`, `Rage Fist` or `Focus Punch`, and a
+    charging target that lands first).
+  - A board in the middle of a move needs more of `extra`: `charge_move` (and
+    in doubles the user's `charge_target`, a slot such as `"p2a"`),
+    `locked_move`, `encore_move` and `disable_move`. Without the one its
+    volatile calls for, the status is `unsupported` with that name. Both
+    functions refuse a declared action other than the move a Pokémon is locked
+    into (`locked_into_other_move`), and `query_order` any move of a
+    recharging one (`must_recharge`: declare `"pass"`).
+  - `extra` also carries, per Pokémon, what a few hits read and no row holds:
+    `pre_tera_types` (a Terastallized user), `evs`, `ivs` and `nature` (a
+    forme change during the move: Stance Change, Gulp Missile, or Disguise and
+    Ice Face under a multi-hit move), `transform_species` (a transformed user
+    or target) and `added_type` (`None` for none; needed when a Pokémon on the
+    board knows Trick-or-Treat or Forest's Curse). `choice_lock` is `None` for
+    a Pokémon that is not locked; `Battle.state()` reports a move there even
+    then, so take it from the lock the volatiles or ability show.
+  - A move that picks a random foe (Struggle, Outrage, Uproar, ...) is rolled
+    against the queried one.
+  - Hits that end on a draw no outcome names are `unsupported`: Loaded Dice
+    Population Bomb (`variable_multihit`) and a multi-hit contact move into
+    Effect Spore (`effect_spore`). So is a Shell Side Arm whose physical and
+    special damage estimates tie, where its category is a coin toss
+    (`category_tie`).
+  - A two-turn move that only starts to charge is `stopped` (`charging`), and
+    Future Sight and Doom Desire are `unsupported` (`delayed_damage`).
+- `query_order` resolves and sorts the opening-turn actions deterministically,
+  grouping equal sort keys into one `tie_group` (never returning a random
+  tie-break as fact), reporting `quickclaw` / `quickdraw` in `chance_effects`,
+  and refusing declared Mega Evolution (`status="unsupported"`).
+- One bad board does not fail the batch; queries are deterministic for any
+  seed, board order and batch size, and leave their inputs unchanged.
+
 ## Random teams
 
 Except for the random battles' `sets` teams, Showdown's validator accepts
