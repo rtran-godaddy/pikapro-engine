@@ -322,7 +322,7 @@ impl Board {
             let mut side_state = SideState::default();
             for pos in 0..team_len {
                 let p_row = &pokemon[(side.index() * MAX_TEAM + pos) * POKEMON_ROW_WIDTH..][..POKEMON_ROW_WIDTH];
-                let mon = decode_pokemon(&format, p_row, &extra.pokemon[side.index()][pos], side, pos)?;
+                let mon = decode_pokemon(&format, p_row, &extra.pokemon[side.index()][pos])?;
                 side_state.team.push(mon);
             }
             for slot in 0..MAX_ACTIVE {
@@ -364,6 +364,14 @@ impl Board {
         let mut order_counter = 1u16;
         for side in SideId::BOTH {
             let s = &mut state.sides[side.index()];
+            // Ids index bit sets and name Pokémon within a side.
+            let mut ids_seen = 0u8;
+            for mon in s.team.iter() {
+                if usize::from(mon.id) >= MAX_TEAM || ids_seen & (1 << mon.id) != 0 {
+                    return Err("bad_board");
+                }
+                ids_seen |= 1 << mon.id;
+            }
             for slot in 0..MAX_ACTIVE {
                 if let Some(idx) = s.active[slot] {
                     if slot >= active_per_side || idx as usize != slot || idx as usize >= s.team.len() {
@@ -510,15 +518,9 @@ fn decode_field(row: &[i32], extra: &FieldExtra) -> Result<FieldState, &'static 
     Ok(f)
 }
 
-fn decode_pokemon(
-    format: &Format,
-    row: &[i32],
-    extra: &PokemonExtra,
-    _side: SideId,
-    pos: usize,
-) -> Result<PokemonState, &'static str> {
+fn decode_pokemon(format: &Format, row: &[i32], extra: &PokemonExtra) -> Result<PokemonState, &'static str> {
     let dex = format.dex;
-    let id = u8::try_from(row[0]).unwrap_or(pos as u8);
+    let id = u8::try_from(row[0]).map_err(|_| "bad_board")?;
     let species_idx = usize::try_from(row[1]).map_err(|_| "bad_board")?;
     if species_idx >= dex.species.len() {
         return Err("bad_board");

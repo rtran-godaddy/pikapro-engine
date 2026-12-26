@@ -1342,6 +1342,21 @@ def test_shell_side_arm_category_tie_is_refused():
         rolls_match_forks(battle, "Shell Side Arm", extra_from_battle(battle))
 
 
+@pytest.mark.parametrize("side, pos, bad", [(0, 0, -1), (0, 0, 6), (1, 0, 16), (1, 1, 255), (0, 1, 0), (1, 1, 0)])
+def test_bad_pokemon_ids_are_a_bad_board(side, pos, bad):
+    pair = solo("Snorlax", "Thick Fat", "Payback") + "\n" + solo("Blissey", "Serene Grace", "Splash")
+    battle = make_battle("gen9doubles", pair, pair)
+    good = battle.arrays()
+    p, s, f = (np.stack([array, array]) for array in good)
+    p[1, side, pos, COL["id"]] = bad
+    hits = [(board, "p1a", "Payback", "p2b", False, [("p2b", ("move", "Splash"))]) for board in (0, 1)]
+    out = pikapro.query_hits(battle.format, p, s, f, None, hits)
+    assert out["status"] == ["ok", "unsupported"] and out["reason"] == ["", "bad_board"]
+    actions = [("p1a", ("move", "Payback", "p2a")), ("p1b", ("move", "Splash"))]
+    order = pikapro.query_order(battle.format, p, s, f, None, [actions, actions])
+    assert order["status"] == ["ok", "unsupported"] and order["reason"] == ["", "bad_board"]
+
+
 def test_round_trip_order_1000_turns():
     """Rebuilds midgame boards from `arrays()` + `extra` and matches the order
     the engine then plays for at least 1,000 turns. The keys and tie groups are
