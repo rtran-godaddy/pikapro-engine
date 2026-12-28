@@ -665,6 +665,30 @@ pub(crate) fn targets_self(battle: &Battle, move_id: MoveId, mon: Option<MonRef>
         && original == mon
 }
 
+/// A move's `priority` after its own `onModifyPriority` (Grassy Glide), then
+/// `runEvent('ModifyPriority', pokemon, target, move, priority)`
+/// (Prankster, Gale Wings, Triage).
+#[inline(always)]
+pub(crate) fn modified_priority(
+    battle: &mut Battle,
+    user: Position,
+    target: Option<Position>,
+    move_id: MoveId,
+    priority: i8,
+) -> i8 {
+    let priority = priority + super::power::modify_priority(battle, user, move_id);
+    if (move_id.0 as usize) >= battle.format.dex.moves.len() {
+        return priority;
+    }
+    // The dex's data (`&'static`: no copy).
+    let data = battle.format.dex.move_(move_id);
+    let relay = super::events::Relay::Num(priority as i32);
+    match super::events::move_event(battle, pikapro_data::Event::ModifyPriority, user, target, move_id, data, relay) {
+        super::events::Relay::Num(n) => n as i8,
+        _ => priority,
+    }
+}
+
 /// Showdown's `getActionSpeed`: a move's priority (after resolving its
 /// target, which can draw) and the acting Pokémon's current action speed.
 ///
@@ -675,21 +699,7 @@ pub(crate) fn get_action_speed(battle: &mut Battle, action: &mut Action) {
         let (mut priority, target_type) = action_move(battle, action);
         if let Some(user) = position_of_mon(battle, mon) {
             let target = order::get_target(battle, user, move_id, target_type, target_loc, None);
-            // The move's own `onModifyPriority` (Grassy Glide), then
-            // `runEvent('ModifyPriority', pokemon, target, move, priority)`
-            // (Prankster, Gale Wings, Triage).
-            priority += super::power::modify_priority(battle, user, move_id);
-            if (move_id.0 as usize) < battle.format.dex.moves.len() {
-                // The dex's data (`&'static`: no copy).
-                let data = battle.format.dex.move_(move_id);
-                let event = pikapro_data::Event::ModifyPriority;
-                let relay = super::events::Relay::Num(priority as i32);
-                if let super::events::Relay::Num(n) =
-                    super::events::move_event(battle, event, user, target, move_id, data, relay)
-                {
-                    priority = n as i8;
-                }
-            }
+            priority = modified_priority(battle, user, target, move_id, priority);
         }
         action.priority = priority;
     }
