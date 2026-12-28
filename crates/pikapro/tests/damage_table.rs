@@ -3,11 +3,13 @@
 
 mod common;
 
-use common::{mon, singles, turn};
+use common::{mon, new_battle, singles, turn};
 use pikapro::data::gen9::{abilities as a, items as i, moves as m, species as s};
 use pikapro::state::Volatiles;
+use pikapro::testing::active_speed;
 use pikapro::{
-    Battle, BattleOptions, Choice, DamageEntry, DamageMark, Format, PokemonSet, Seed, SideId, SlotAction, Team,
+    Battle, BattleEvent, BattleOptions, Choice, DamageEntry, DamageMark, Format, PokemonSet, Seed, SideId, SlotAction,
+    Team,
 };
 
 fn doubles(p1: [PokemonSet; 2], p2: [PokemonSet; 2]) -> Battle {
@@ -195,6 +197,12 @@ fn the_order_of_the_bench_changes_no_entry() {
             );
         }
     }
+    for side in 0..2 {
+        for (user, &moved) in at.iter().enumerate() {
+            assert_eq!(first.speed[side][user], second.speed[side][moved]);
+            assert_eq!(first.speed_marks[side][user], DamageMark::Calculated);
+        }
+    }
     assert_eq!(first.entries[0][2][0][0].mark, DamageMark::Calculated);
 }
 
@@ -217,5 +225,63 @@ fn a_benched_pokemon_stands_in_the_first_slot() {
                 );
             }
         }
+        assert_eq!(benched.speed[0][at], led.speed[0][0], "team position {at}");
     }
+}
+
+/// Speeds are the game's own, and in its order: with a Choice Scarf, an Iron
+/// Ball, Tailwind and Trick Room, which turns them round.
+#[test]
+fn speeds_are_those_the_turn_is_played_in() {
+    let mut battle = doubles(
+        [inert(s::PIKACHU, &[m::SPLASH]).with_item(i::CHOICE_SCARF), inert(s::MACHAMP, &[m::TAILWIND, m::SPLASH])],
+        [inert(s::GARCHOMP, &[m::SPLASH]).with_item(i::IRON_BALL), inert(s::DRAGAPULT, &[m::TRICK_ROOM, m::SPLASH])],
+    );
+    let check = |battle: &Battle| {
+        let table = battle.damage_table();
+        let trick_room = battle.state().field.trick_room_turns > 0;
+        for side in SideId::BOTH {
+            for slot in 0..2 {
+                let now = active_speed(battle, side, slot).unwrap() as i32;
+                let want = if trick_room { 10000 - now } else { now };
+                assert_eq!(table.speed[side.index()][slot], want, "{side:?} {slot}");
+                assert_eq!(table.speed_marks[side.index()][slot], DamageMark::Calculated);
+            }
+            assert_eq!(table.speed_marks[side.index()][2], DamageMark::Nothing);
+        }
+        table.speed
+    };
+    let before = check(&battle);
+    turn(&mut battle, Choice::doubles(use_move(0), use_move(0)), Choice::doubles(use_move(0), use_move(0)));
+    let after = check(&battle);
+    assert_ne!(before, after);
+    // Splash all round: the moves come in the order of the table's Speeds.
+    turn(&mut battle, Choice::doubles(use_move(0), use_move(1)), Choice::doubles(use_move(0), use_move(1)));
+    let movers: Vec<i32> = battle
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            BattleEvent::Move { user, .. } => Some(after[user.pos.side.index()][user.pos.slot as usize]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(movers.len(), 4);
+    assert!(movers.is_sorted_by(|a, b| a >= b), "{movers:?}");
+}
+
+#[test]
+fn team_preview_has_every_speed() {
+    let format = Format::gen9_vgc();
+    let battle = new_battle(format, 1);
+    let table = battle.damage_table();
+    for side in SideId::BOTH {
+        let team = &battle.state().side(side).team;
+        for at in 0..team.len() {
+            assert!(table.speed[side.index()][at] > 0);
+            assert_eq!(table.speed_marks[side.index()][at], DamageMark::Calculated);
+        }
+    }
+    // One on one: an entry for a damaging move against every foe.
+    let entries = table.entries.iter().flatten().flatten().flatten();
+    assert!(entries.filter(|e| e.mark == DamageMark::Calculated).count() > 0);
 }

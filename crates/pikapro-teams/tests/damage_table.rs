@@ -1,5 +1,5 @@
 //! [`Battle::damage_table`] in seeded games: it changes nothing, and agrees
-//! with `query_hit` and the draws of real turns.
+//! with `query_hit`, `query_order` and the draws of real turns.
 //!
 //! `DAMAGE_TABLE_GAMES=n` plays more games, and `DAMAGE_TABLE_REPORT=1`
 //! prints every difference.
@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pikapro::data::MoveCategory;
 use pikapro::data::gen9::moves as ids;
-use pikapro::query::{Board, BoardExtra, HitQuery, QueryStatus, query_hit};
+use pikapro::query::{
+    Board, BoardExtra, DeclaredAction, DeclaredActionKind, HitQuery, QueryStatus, query_hit, query_order,
+};
 use pikapro::{Battle, BattleEvent, BattleOptions, BattleRng, DamageMark, Format, OutcomeKind, OutcomeValue};
 use pikapro::{Position, Request, Seed, SideId};
 use pikapro_teams::{Mode, TeamGenerator};
@@ -102,6 +104,33 @@ fn games_replay_the_same_with_it() {
         logs
     };
     assert_eq!(log(false), log(true));
+}
+
+#[test]
+fn speed_is_that_of_query_order() {
+    let mut compared = 0;
+    for mode in Mode::ALL {
+        play(mode, games(40), |seed, battle| {
+            if SideId::BOTH.iter().any(|&s| battle.request(s) != Request::Move) {
+                return;
+            }
+            let table = battle.damage_table();
+            let board = Board::from_state(battle.format().clone(), *battle.state(), extra(battle)).unwrap();
+            for (side, slot) in SideId::BOTH.into_iter().flat_map(|s| [(s, 0u8), (s, 1)]) {
+                let user = Position::new(side, slot);
+                let Some(mon) = battle.state().at(user) else { continue };
+                let kind = DeclaredActionKind::Move { move_id: mon.moves[0].id, target: None, gimmick: None };
+                let order = query_order(&board, &[DeclaredAction { user, kind }]);
+                if order.status == QueryStatus::Ok {
+                    let got = table.speed[side.index()][slot as usize];
+                    assert_eq!(got, order.actions.last().unwrap().speed, "seed {seed} {user:?}");
+                    compared += 1;
+                }
+            }
+        });
+    }
+    println!("{compared} speeds");
+    assert!(compared > 500);
 }
 
 #[test]
