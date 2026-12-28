@@ -223,6 +223,80 @@ fn damage_is_the_mean_of_query_hit() {
     assert!(moves.len() > 150 && abilities.len() > 120, "too few kinds of hits");
 }
 
+/// A benched Pokémon's entries are those of `query_hit` with it in the slot
+/// the table puts it in.
+#[test]
+fn benched_damage_is_that_of_query_hit_in_the_entry_slot() {
+    let (mut compared, mut wrong) = (0, BTreeSet::new());
+    for mode in Mode::ALL {
+        play(mode, games(20), |seed, battle| {
+            if SideId::BOTH.iter().any(|&s| battle.request(s) != Request::Move) {
+                return;
+            }
+            let dex = battle.format().dex;
+            let table = battle.damage_table();
+            for side in SideId::BOTH {
+                let s = battle.state().side(side);
+                let slot = (0..2).find(|&i| s.active[i].is_none()).unwrap_or(0);
+                for at in (0..s.team.len()).filter(|&at| !s.is_active(at as u8) && !s.team[at].is_fainted()) {
+                    if s.active[slot].is_none() {
+                        continue;
+                    }
+                    let mut state = *battle.state();
+                    state.side_mut(side).team.swap(slot, at);
+                    // The facts go with their Pokémon.
+                    let mut facts = extra(battle);
+                    facts.pokemon[side.index()].swap(slot, at);
+                    // As on switching in: Protean is ready again and an
+                    // Unnerve has been announced.
+                    let entering = &mut state.side_mut(side).team[slot];
+                    entering.volatile_counters.ability_state.type_changed = false;
+                    entering.volatile_counters.ability_state.unnerved = matches!(
+                        dex.ability(entering.ability).name,
+                        "Unnerve" | "As One (Glastrier)" | "As One (Spectrier)"
+                    );
+                    facts.pokemon[side.index()][slot].protean_used = Some(false);
+                    let board = Board::from_state(battle.format().clone(), state, facts).unwrap();
+                    let user = Position::new(side, slot as u8);
+                    for (m, known) in s.team[at].moves.iter().enumerate() {
+                        for foe in 0..2u8 {
+                            let target = Position::new(side.foe(), foe);
+                            let got = table.entries[side.index()][at][m][foe as usize];
+                            let Some(t) = battle.state().at(target) else { continue };
+                            if got.mark != DamageMark::Calculated {
+                                continue;
+                            }
+                            let query =
+                                HitQuery { user, move_id: known.id, target, crit: false, declared_actions: vec![] };
+                            let hit = query_hit(&board, &query);
+                            if hit.status != QueryStatus::Ok {
+                                continue;
+                            }
+                            // Sturdy or a Focus Sash.
+                            if t.hp == t.max_hp() && hit.damage.contains(&(u32::from(t.hp) - 1)) {
+                                continue;
+                            }
+                            let want = hit.damage.iter().sum::<u32>() as f64 / 16.0;
+                            let have = f64::from(got.damage) * f64::from(t.max_hp());
+                            compared += 1;
+                            if (have - want).abs() > 1.01 + 0.03 * want {
+                                wrong.insert(format!(
+                                    "seed {seed} turn {} {}: {have:.1} for {want:.1}",
+                                    battle.turn(),
+                                    dex.move_(known.id).name
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+    println!("{compared} benched hits compared");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(compared > 2000, "too few hits: {compared}");
+}
+
 /// Hit chances against the draws of real turns: many copies of a position
 /// play the turn, each with its own random stream, and the first move's
 /// accuracy draws (nothing has changed the position yet) are counted.
