@@ -26,12 +26,12 @@
 //! the table does not follow, whose effect can be of any size.
 
 use pikapro_data::gen9::{abilities as a, items as i, moves as ids};
-use pikapro_data::{Event, MoveCategory, MoveData, MoveId, MoveTarget, Type};
+use pikapro_data::{Event, MoveCategory, MoveData, MoveId, MoveTarget};
 
 use super::targeting::{self, Targets};
 use super::{
-    abilities, conditions, effects, events, field, itemmoves, items, moves, multiturn, order, power, protect, queue,
-    switching, volatiles,
+    abilities, boosts, conditions, effects, events, field, itemmoves, items, moves, multiturn, order, power, protect,
+    queue, switching, volatiles,
 };
 use crate::battle::Battle;
 use crate::outcome::{OutcomeKind, OutcomeName, OutcomeValue};
@@ -106,12 +106,13 @@ impl Battle {
     }
 }
 
-/// The scratch battle, with the four Pokémon in the slots as they were put
-/// there: what to go back to when a handler changed one.
+/// The scratch battle, with the Pokémon in the slots as they were put there:
+/// what to go back to after each entry.
 struct Board<'a> {
     home: &'a BattleState,
     b: Battle,
     placed: [[PokemonState; MAX_ACTIVE]; 2],
+    active: usize,
 }
 
 /// Fills in `table` for the state `home`, on `b`, a scratch battle in that
@@ -120,8 +121,8 @@ fn fill(home: &BattleState, mut b: Battle, table: &mut DamageTable) {
     let active = b.format.active_per_side();
     b.rng = fresh_draws();
     let slots = |side: SideId| core::array::from_fn(|slot| standing(home, side, slot).unwrap_or_default());
-    let mut board = Board { home, b, placed: SideId::BOTH.map(slots) };
-    for (side, slot) in SideId::BOTH.into_iter().flat_map(|side| (0..MAX_ACTIVE).map(move |slot| (side, slot))) {
+    let mut board = Board { home, b, placed: SideId::BOTH.map(slots), active };
+    for (side, slot) in SideId::BOTH.into_iter().flat_map(|side| (0..active).map(move |slot| (side, slot))) {
         if let Some(mon) = board.b.state.side_mut(side).team.get_mut(slot) {
             *mon = board.placed[side.index()][slot];
         }
@@ -173,10 +174,13 @@ impl Board<'_> {
     fn is_home(&self) -> bool {
         let mut state = self.b.state;
         for (now, home) in state.sides.iter_mut().zip(&self.home.sides) {
-            now.team
-                .iter_mut()
-                .zip(home.team.iter())
-                .for_each(|(now, home)| (now.speed, now.hp) = (home.speed, home.hp));
+            for (slot, (now, was)) in now.team.iter_mut().zip(home.team.iter()).enumerate().take(self.active) {
+                now.speed = was.speed;
+                // A slot that is not in play was filled as fainted.
+                if home.active[slot].is_none() {
+                    now.hp = was.hp;
+                }
+            }
         }
         state == *self.home
     }
@@ -188,10 +192,23 @@ impl Board<'_> {
         }
     }
 
-    fn restore(&mut self, pos: Position) {
+    /// Undoes what an entry changed. Much can: an eaten Berry (and the
+    /// Symbiosis that follows it), a Gem, broken screens, stolen boosts and
+    /// the abilities that note them.
+    fn restore(&mut self) {
         self.set_field(self.home.field);
-        let (side, slot) = (pos.side.index(), pos.slot as usize);
-        self.b.state.sides[side].team[slot] = self.placed[side][slot];
+        for side in SideId::BOTH {
+            let home = &self.home.side(side).conditions;
+            if self.b.state.side(side).conditions != *home {
+                self.b.state.side_mut(side).conditions = *home;
+                self.b.conditions_changed();
+            }
+            for (slot, mon) in self.placed[side.index()].iter().enumerate().take(self.active) {
+                if let Some(now) = self.b.state.side_mut(side).team.get_mut(slot) {
+                    *now = *mon;
+                }
+            }
+        }
     }
 
     /// The entries of the user's move slot `i` against each of `targets`.
@@ -219,25 +236,21 @@ impl Board<'_> {
         }
         let own = reads_target(move_id);
         for &t in targets.iter() {
-            let calls = self.b.handler_calls;
             if own || kept.is_none() {
                 let active = settle(&mut self.b, user, move_id, base, t);
-                let mon = (self.b.handler_calls != calls)
-                    .then(|| self.b.state.sides[user.side.index()].team[user.slot as usize]);
+                let mon = self.b.state.sides[user.side.index()].team[user.slot as usize];
                 let tossed = undo_draws(&mut self.b) && move_id == ids::SHELL_SIDE_ARM;
                 let (field, state) = (self.b.state.field, self.b.move_state);
                 *kept = Some(Settled { active, mon, field, state, priority: self.b.order.priority_override, tossed });
             } else {
                 // Each target is a separate question. A previous TryHit
-                // (e.g. Flash Fire) may have changed accuracy or the user.
+                // (e.g. Flash Fire) may have changed accuracy.
                 let kept = kept.as_ref().expect("checked above");
                 self.b.active_move = Some((user, move_id));
                 order::set_active_move(&mut self.b, move_id, None, kept.priority);
                 self.b.move_state = kept.state;
                 self.set_field(kept.field);
-                if let Some(mon) = kept.mon {
-                    self.b.state.sides[user.side.index()].team[user.slot as usize] = mon;
-                }
+                self.b.state.sides[user.side.index()].team[user.slot as usize] = kept.mon;
             }
             let settled = kept.as_ref().expect("settled above");
             let mut entry = settled
@@ -250,26 +263,8 @@ impl Board<'_> {
                 entry.mark = DamageMark::Approximate;
             }
             put(t, entry);
-            // Volt Absorb, a resist Berry, ... Tera Shell and Stellar's
-            // boosts are used up without a handler.
-            let shell = self.placed[t.side.index()][t.slot as usize].ability == a::TERA_SHELL;
-            let u = &self.placed[user.side.index()][user.slot as usize];
-            let stellar = u.terastallized && u.tera_type == Type::Stellar;
-            if shell || self.b.handler_calls != calls {
-                // Others note a raised stat: Mirror Herb, Opportunist.
-                let raised =
-                    self.b.state.at(t).map(|m| m.boosts) != Some(self.placed[t.side.index()][t.slot as usize].boosts);
-                self.restore(t);
-                if raised {
-                    (0..self.b.format.active_per_side() as u8)
-                        .for_each(|slot| self.restore(Position::new(user.side, slot)));
-                }
-            }
-            if own || stellar || self.b.handler_calls != calls {
-                self.restore(user);
-            }
+            self.restore();
         }
-        self.restore(user);
     }
 }
 
@@ -277,8 +272,8 @@ impl Board<'_> {
 struct Settled {
     /// Its active data and whether it is a spread hit; `None` if it fails.
     active: Option<(MoveData, bool)>,
-    /// The user, if settling the move changed it (Protean, a Choice item).
-    mon: Option<PokemonState>,
+    /// The user, as settling the move left it (Protean, a Choice item).
+    mon: PokemonState,
     /// The field, which Echoed Voice changes.
     field: FieldState,
     state: events::MoveState,
@@ -445,6 +440,10 @@ fn hit(
 ) -> DamageEntry {
     b.move_state.active_target = Some(target);
     b.move_state.hit_number = 1;
+    // A Tatsugiri inside its Dondozo is never hit.
+    if b.state.at(target).is_some_and(|m| m.volatiles.has(Volatiles::COMMANDING)) {
+        return NO_EFFECT;
+    }
     if !field::try_hit(b, target, user, move_id, data) {
         return NO_EFFECT;
     }
@@ -461,6 +460,19 @@ fn hit(
         Ok(chance) => chance.map_or(1.0, |c| c.min(100) as f32 / 100.0),
         Err(_) => return NO_EFFECT,
     };
+    // What happens between the accuracy check and the damage: boosts are
+    // stolen, screens break, a Gem is used up, Aura Break takes hold.
+    if move_id == ids::SPECTRAL_THIEF {
+        boosts::steal_positive_boosts(b, user, target, move_id);
+    }
+    if matches!(move_id, ids::BRICK_BREAK | ids::PSYCHIC_FANGS | ids::RAGING_BULL) {
+        field::move_try_hit(b, target, user, move_id);
+    }
+    multiturn::try_hit(b, target, move_id);
+    if !events::move_event(b, Event::TryPrimaryHit, target, Some(user), move_id, data, events::Relay::True).is_truthy()
+    {
+        return NO_EFFECT;
+    }
     let typeless = move_id == ids::STRUGGLE;
     let roll = |b: &mut Battle, n: u8| {
         let fixed = power::damage_callback(b, user, target, move_id)
@@ -482,7 +494,11 @@ fn hit(
         };
         let cases = [(false, 0.7), (true, 0.3)].map(|(value, share)| (all_out(value), share));
         let mut damage = 0.0;
+        // The second calculation starts where the first did: a resist
+        // Berry is still there.
+        let before = b.state;
         for (name, share) in cases {
+            b.state = before;
             b.set_outcomes(vec![name]);
             damage += share * roll(b, 1);
         }
