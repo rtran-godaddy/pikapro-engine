@@ -443,6 +443,24 @@ impl Battle {
         if self.rng.is_tracing() {
             rng.enable_trace();
         }
+        self.copy(seed, rng, self.log.clone(), self.outcomes.clone())
+    }
+
+    /// A copy to calculate on: no log, no named outcomes, its own random
+    /// stream.
+    pub(crate) fn scratch(&self) -> Battle {
+        let seed = Seed::fast(0);
+        self.copy(seed, BattleRng::new(seed), EventLog::new(false), None)
+    }
+
+    #[inline(always)]
+    fn copy(
+        &self,
+        seed: Seed,
+        rng: BattleRng,
+        log: EventLog,
+        outcomes: Option<Box<crate::outcome::Outcomes>>,
+    ) -> Battle {
         // Field by field, so each field is written straight into the
         // returned battle. `Battle { rng, seed, ..self.clone() }` builds a
         // whole clone first and moves it, a second copy of the battle
@@ -455,7 +473,7 @@ impl Battle {
             seed: _,
             requests,
             pending,
-            log,
+            log: _,
             result,
             faint_queue,
             queue,
@@ -473,7 +491,7 @@ impl Battle {
             handler_calls,
             fresh_speeds,
             legal,
-            outcomes,
+            outcomes: _,
         } = self;
         Battle {
             format: format.clone(),
@@ -482,7 +500,7 @@ impl Battle {
             seed,
             requests: *requests,
             pending: *pending,
-            log: log.clone(),
+            log,
             result: *result,
             faint_queue: *faint_queue,
             queue: *queue,
@@ -500,7 +518,7 @@ impl Battle {
             handler_calls: *handler_calls,
             fresh_speeds: *fresh_speeds,
             legal: *legal,
-            outcomes: outcomes.clone(),
+            outcomes,
         }
     }
 

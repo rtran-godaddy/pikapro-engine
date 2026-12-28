@@ -82,7 +82,7 @@ pub(crate) fn anim(battle: &mut Battle, user: Position, move_id: MoveId, defende
 // Two-turn moves.
 
 /// Moves with a charging turn (`onTryMove` adding `twoturnmove`).
-fn is_two_turn(move_id: MoveId) -> bool {
+pub(crate) fn is_two_turn(move_id: MoveId) -> bool {
     matches!(
         move_id,
         ids::FLY

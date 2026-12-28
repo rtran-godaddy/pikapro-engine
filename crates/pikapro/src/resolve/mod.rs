@@ -51,6 +51,7 @@ pub(crate) use multiturn::LOCKED_MOVE_EFFECT;
 
 // Substitute, trapping, residual volatiles.
 mod conditions;
+pub(crate) mod damage_table;
 pub(crate) use conditions::{is_trapped, request_target};
 pub(crate) use volatiles::{request_shows_usable, request_shows_usable_moves};
 // `LegalActions::check` takes what `chooseMove` does.

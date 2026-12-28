@@ -1357,7 +1357,7 @@ fn spread_move_hit(
 /// Whether `runImmunity(move)` skips the type check: status moves (bar
 /// Thunder Wave's `ignoreImmunity: false`), Struggle's typeless `???`, and
 /// `move.ignoreImmunity[type]` (Scrappy, Mind's Eye: Normal and Fighting).
-fn ignores_type_immunity(battle: &Battle, move_id: MoveId, data: &MoveData) -> bool {
+pub(super) fn ignores_type_immunity(battle: &Battle, move_id: MoveId, data: &MoveData) -> bool {
     data.category == MoveCategory::Status && move_id != ids::THUNDER_WAVE
         || move_id == ids::STRUGGLE
         || battle.move_state.ignore_immunity_fighting_normal
@@ -1598,12 +1598,31 @@ pub(super) fn roll_damage(
     // The damage calculation's handlers add or remove no effects: its
     // events share one set of masks.
     events::with_cached_masks(battle, events::Target::Pokemon(target), Some(pos), |battle| {
-        roll_damage_inner(battle, pos, target, move_id, data, spread, typeless, hit)
+        roll_damage_inner::<false>(battle, pos, target, move_id, data, spread, typeless, hit)
     })
 }
 
+/// [`roll_damage`] with nothing drawn (`damage_table`): the middle of the 16
+/// rolls (92.5%), and a critical hit only when it is certain.
 #[expect(clippy::too_many_arguments, reason = "mirrors getDamage's inputs")]
-fn roll_damage_inner(
+pub(super) fn middle_damage(
+    battle: &mut Battle,
+    pos: Position,
+    target: Position,
+    move_id: MoveId,
+    data: &MoveData,
+    spread: bool,
+    typeless: bool,
+    hit: u8,
+) -> Option<u32> {
+    events::with_cached_masks(battle, events::Target::Pokemon(target), Some(pos), |battle| {
+        roll_damage_inner::<true>(battle, pos, target, move_id, data, spread, typeless, hit)
+    })
+}
+
+/// [`roll_damage`], or [`middle_damage`] with `MIDDLE`.
+#[expect(clippy::too_many_arguments, reason = "mirrors getDamage's inputs")]
+fn roll_damage_inner<const MIDDLE: bool>(
     battle: &mut Battle,
     pos: Position,
     target: Position,
@@ -1650,7 +1669,12 @@ fn roll_damage_inner(
     );
     let crit_ratio = ratio.min(4) as usize;
     let will_crit = power::will_crit(move_id);
-    let mut crit = will_crit || (crit_ratio > 0 && battle.rng.chance(1, CRIT_MULT[crit_ratio]));
+    let mut crit = will_crit
+        || if MIDDLE {
+            CRIT_MULT[crit_ratio] == 1
+        } else {
+            crit_ratio > 0 && battle.rng.chance(1, CRIT_MULT[crit_ratio])
+        };
     let label = |kind| Label::new(kind).user(pos).target(target).of_move(move_id).hit(hit);
     let mut decided = Decided::default();
     if battle.outcomes.is_some() {
@@ -1770,9 +1794,13 @@ fn roll_damage_inner(
         // Showdown truncates here rather than rounding.
         d = d * 3 / 2;
     }
-    let roll = 100 - battle.rng.random(16) as u8;
-    let roll = battle.number_named(roll, 85, 100, || label(OutcomeKind::Damage));
-    d = d * u32::from(roll) / 100;
+    if MIDDLE {
+        d = d * 185 / 200;
+    } else {
+        let roll = 100 - battle.rng.random(16) as u8;
+        let roll = battle.number_named(roll, 85, 100, || label(OutcomeKind::Damage));
+        d = d * u32::from(roll) / 100;
+    }
     // STAB. Types changed by moves (Soak, Forest's Curse, Roost) count.
     // `if (type !== '???')`: neither Struggle nor a typeless Revelation
     // Dance (after Burn Up or Double Shock) gets STAB or a Stellar boost.

@@ -177,8 +177,23 @@ pub(crate) fn hit_count(battle: &mut Battle, user: Position, move_id: MoveId, da
     battle.number_named(hits, min, max, || Label::new(OutcomeKind::Hits).user(user).of_move(move_id))
 }
 
+/// How often a move of 2 to 5 hits lands each count, in 20ths.
+const TWO_TO_FIVE: [u8; 20] = [2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5];
+
+/// The average of [`hit_count`], drawing nothing.
+#[expect(clippy::float_arithmetic, reason = "read-only estimate of the expected hit count")]
+pub(crate) fn mean_hit_count(battle: &Battle, user: Position, data: &MoveData) -> f32 {
+    let dice = super::items::has_item(battle, user, pikapro_data::gen9::items::LOADED_DICE);
+    match data.multihit {
+        None => 1.0,
+        Some((2, 5)) if dice => 4.5,
+        Some((2, 5)) => TWO_TO_FIVE.iter().map(|&n| f32::from(n)).sum::<f32>() / TWO_TO_FIVE.len() as f32,
+        Some((10, 10)) if dice => 7.0,
+        Some((min, max)) => f32::from(min + max) / 2.0,
+    }
+}
+
 fn draw_hit_count(battle: &mut Battle, user: Position, data: &MoveData) -> u8 {
-    const TWO_TO_FIVE: [u8; 20] = [2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5];
     let hits = match data.multihit {
         None => 1,
         Some((2, 5)) => {
