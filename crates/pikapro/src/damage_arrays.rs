@@ -135,7 +135,8 @@ impl Rows<'_> {
             for at in 0..self.team_len(side).min(MAX_TEAM) {
                 let row = self.row(side, at);
                 let x = &mut extra.pokemon[side][at];
-                let acted = row[ACTIVE_TURNS] > 1 || self.mid_turn() && row[LAST_MOVE] != -1;
+                // False wherever the table takes the fact as known.
+                let acted = row[ACTIVE_TURNS] > 1 || row[LAST_MOVE] != -1;
                 x.active_move_actions.get_or_insert(acted.into());
                 let ability = usize::try_from(row[ABILITY]).map(|i| AbilityId(i as u16));
                 match ability {
@@ -150,7 +151,9 @@ impl Rows<'_> {
                         let changed = own.is_some_and(|t| {
                             [t.primary as i32, t.secondary.map_or(-1, |t| t as i32)] != row[TYPES..TYPES + 2]
                         });
-                        x.protean_used.get_or_insert(changed);
+                        // Before it acts, another's Soak can have changed
+                        // its types, but it has not used its ability.
+                        x.protean_used.get_or_insert(acted && changed);
                     }
                     Ok(a::STANCE_CHANGE | a::GULP_MISSILE)
                         if x.evs.is_none() || x.ivs.is_none() || x.nature.is_none() =>

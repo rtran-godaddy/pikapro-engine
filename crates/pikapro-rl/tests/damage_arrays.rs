@@ -3,10 +3,10 @@
 //!
 //! `DAMAGE_TABLE_GAMES=n` plays more games, from seed `DAMAGE_TABLE_FROM`.
 
-use pikapro::data::gen9::{abilities as a, moves as m, species as s};
-use pikapro::data::{MoveId, SpeciesId};
+use pikapro::data::gen9::{abilities as a, items as i, moves as m, species as s};
+use pikapro::data::{MoveId, SpeciesId, Type, TypeSet};
 use pikapro::{Battle, BattleOptions, BattleRng, DamageEntry, DamageMark, DamageTable, Format, PokemonSet, Seed};
-use pikapro::{SideId, Team, damage_table_from_arrays, query::BoardExtra};
+use pikapro::{Choice, SideId, SlotAction, Target, Team, damage_table_from_arrays, query::BoardExtra};
 use pikapro_rl::arrays::{FIELD_COLUMNS, POKEMON_COLUMNS, SIDE_COLUMNS, fill};
 use pikapro_teams::{Mode, TeamGenerator};
 
@@ -281,4 +281,106 @@ fn a_fact_that_was_not_given_is_marked() {
     extra.pokemon[0][0].times_attacked = Some(0);
     let with = rows.table(&format, Some(&extra));
     assert_eq!(entry(&with, 0), entry(&battle.damage_table(), 0));
+}
+
+/// Gen 9 doubles with `user` and two bystanders against `foe` and two.
+fn set_position(user: PokemonSet, ally: PokemonSet, foe: PokemonSet) -> (Format, Battle) {
+    let format = Format::gen9_doubles();
+    let team = |first: PokemonSet, second: PokemonSet| Team::new(vec![first, second, inert(s::SNORLAX, &[m::SPLASH])]);
+    let teams = [team(user, ally), team(foe, inert(s::SNORLAX, &[m::SPLASH]))];
+    let battle = Battle::new(format.clone(), teams, BattleOptions::new(Seed::fast(1))).unwrap();
+    (format, battle)
+}
+
+/// Move `index`, at `target`.
+fn at(index: u8, target: Option<Target>) -> SlotAction {
+    SlotAction::Move { index, target, gimmick: None }
+}
+
+fn turn(battle: &mut Battle, p1: [SlotAction; 2], p2: [SlotAction; 2]) {
+    battle.submit(SideId::P1, Choice::doubles(p1[0], p1[1])).unwrap();
+    battle.submit(SideId::P2, Choice::doubles(p2[0], p2[1])).unwrap();
+}
+
+/// The entry of P1's first Pokémon's first move against P2's first.
+fn first(table: &DamageTable) -> DamageEntry {
+    table.entries[0][0][0][0]
+}
+
+#[test]
+fn a_dragon_cheer_is_marked() {
+    let (format, mut battle) = set_position(
+        inert(s::GARCHOMP, &[m::STONE_EDGE, m::SPLASH]),
+        inert(s::DRAGONITE, &[m::DRAGON_CHEER, m::SPLASH]),
+        inert(s::SNORLAX, &[m::SPLASH]),
+    );
+    turn(&mut battle, [at(1, None), at(0, Some(Target::Ally(0)))], [at(0, None), at(0, None)]);
+    let (rows, battles) = (Rows::of(&battle).table(&format, None), battle.damage_table());
+    // A certain crit in the battle, which the rows can't tell.
+    assert!(first(&battles).damage > first(&rows).damage);
+    assert_eq!(first(&rows).mark, DamageMark::Approximate);
+}
+
+#[test]
+fn a_metronome_streak_needs_how_the_last_move_went() {
+    let (format, mut battle) = set_position(
+        inert(s::PIKACHU, &[m::TACKLE]).with_item(i::METRONOME),
+        inert(s::SNORLAX, &[m::SPLASH]),
+        inert(s::SNORLAX, &[m::SPLASH]),
+    );
+    turn(&mut battle, [at(0, Some(Target::Foe(0))), at(0, None)], [at(0, None), at(0, None)]);
+    let rows = Rows::of(&battle);
+    let counters = battle.state().sides[0].team[0].volatile_counters;
+    let mut extra = BoardExtra::default();
+    extra.pokemon[0][0].metronome_count = Some(counters.metronome_count);
+    extra.pokemon[0][0].metronome_move = Some(counters.metronome_move);
+    assert_eq!(first(&rows.table(&format, Some(&extra))).mark, DamageMark::Approximate);
+    extra.pokemon[0][0].move_last_turn = Some(counters.move_last_turn);
+    assert_eq!(first(&rows.table(&format, Some(&extra))), first(&battle.damage_table()));
+}
+
+/// A Libero that another has made a Water type before it acted still turns
+/// the type of its move.
+#[test]
+fn a_soaked_libero_that_has_not_acted_is_known() {
+    let format = Format::gen9_doubles();
+    let p1 = vec![
+        inert(s::SNORLAX, &[m::SPLASH]),
+        inert(s::SNORLAX, &[m::SPLASH]),
+        PokemonSet::new(s::CINDERACE).with_level(50).with_ability(a::LIBERO).with_moves(&[m::TACKLE]),
+    ];
+    let p2 = vec![inert(s::SNORLAX, &[m::SOAK, m::SPLASH]), inert(s::SNORLAX, &[m::SPLASH])];
+    let teams = [Team::new(p1), Team::new(p2)];
+    let mut battle = Battle::new(format.clone(), teams, BattleOptions::new(Seed::fast(1))).unwrap();
+    turn(&mut battle, [SlotAction::Switch(2), at(0, None)], [at(0, Some(Target::Foe(0))), at(0, None)]);
+    let libero = &battle.state().sides[0].team[0];
+    assert_eq!(libero.types, TypeSet::mono(Type::Water));
+    let got = first(&Rows::of(&battle).table(&format, None));
+    assert_eq!(got.mark, DamageMark::Calculated);
+    assert_eq!(got, first(&battle.damage_table()));
+}
+
+/// Fake Out hangs on whether its user has acted: a move in the row, even one
+/// used on the turn it came in, leaves that open.
+#[test]
+fn a_move_used_since_coming_in_marks_fake_out() {
+    let (format, battle) = set_position(
+        inert(s::PIKACHU, &[m::FAKE_OUT]),
+        inert(s::SNORLAX, &[m::SPLASH]),
+        inert(s::SNORLAX, &[m::SPLASH]),
+    );
+    let start = Rows::of(&battle);
+    let got = first(&start.table(&format, None));
+    assert_eq!(got, first(&battle.damage_table()));
+    assert_eq!(got.mark, DamageMark::Calculated);
+    // Within a turn and between turns, with no turn yet spent in play.
+    for (request, active_turns) in [(3, 0), (1, 1)] {
+        let mut rows = start.clone();
+        for side in 0..2 {
+            rows.sides[side * S + SIDE_COLUMNS.iter().position(|c| *c == "request").unwrap()] = request;
+        }
+        rows.pokemon[column("active_turns")] = active_turns;
+        rows.pokemon[column("last_move")] = i32::from(m::FAKE_OUT.0);
+        assert_eq!(first(&rows.table(&format, None)).mark, DamageMark::Approximate, "request {request}");
+    }
 }

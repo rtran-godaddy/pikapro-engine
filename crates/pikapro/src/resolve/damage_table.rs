@@ -417,17 +417,32 @@ impl Board<'_> {
             self.adds_types && at && !m.terastallized && x.added_type.is_none()
         };
         let volatile = |m: &PokemonState, flag: u128, known: bool| !known && m.volatiles.has(flag);
-        // Facts that begin anew with a Pokémon's turn on the field.
-        let acted = u.active_turns > 1 || mid_turn && u.active_turns == 1;
+        // Facts that begin anew with a Pokémon's turn on the field. It may
+        // have acted if it has been there for a turn, or this turn after
+        // others moved, or has used a move; a Dancer's copy leaves no trace.
+        // Else they are known: a benched Pokémon comes in anew.
+        let acted = out(at)
+            && (u.active_turns > 1
+                || mid_turn && u.active_turns == 1
+                || u.last_move.is_some()
+                || u.ability == a::DANCER);
         volatile(u, paradox, ux.paradox_stat.is_some())
             || volatile(t, paradox, tx.paradox_stat.is_some())
             || volatile(u, Volatiles::TRANSFORMED, ux.transform_species.is_some())
             || volatile(t, Volatiles::TRANSFORMED, tx.transform_species.is_some())
-            || volatile(u, Volatiles::METRONOME, ux.metronome_count.is_some() && ux.metronome_move.is_some())
+            // The streak also ends if the move did not succeed last turn.
+            || volatile(
+                u,
+                Volatiles::METRONOME,
+                ux.metronome_count.is_some() && ux.metronome_move.is_some() && ux.move_last_turn.is_some(),
+            )
             || volatile(u, Volatiles::HELPING_HAND, ux.helping_hand.is_some())
             || volatile(u, Volatiles::ROOST, ux.original_types.is_some())
             || volatile(t, Volatiles::ROOST, tx.original_types.is_some())
             || u.volatiles.has(Volatiles::LOCK_ON)
+            // Its crit stages are two for a Pokémon that was a Dragon when
+            // cheered, which no fact says.
+            || u.volatiles.has(Volatiles::DRAGON_CHEER)
             || (t.volatiles.has(Volatiles::CHARGING) && tx.charge_move.is_none())
             || no_added(u, ux, out(at))
             || no_added(t, tx, self.home.side(target.side).is_active(foe as u8))
