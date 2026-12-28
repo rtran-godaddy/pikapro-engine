@@ -14,6 +14,8 @@ crates have their own [changelog](../../CHANGELOG.md).
 
 ### Added
 
+- `Battle.damage_table()`, `damage_tables` and `damage_tables_from_arrays`:
+  estimate damage, hit chance and action Speed for whole positions.
 - `Battle.checkpoint()`, `Battle.from_checkpoint(data)` and
   `pikapro.CHECKPOINT_FORMAT_VERSION`: save a complete battle (including
   RNG state, mid-turn queues, named outcomes, event log, team sheets,

@@ -1430,6 +1430,12 @@ impl PyBattle {
         typed(py, self.game.battle.state(), self.dex())
     }
 
+    /// Every move against every foe, and every Speed, in the current state
+    /// (`damage_tables` for one battle, without the first axis).
+    fn damage_table<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        crate::damage_table::one(py, &self.game.battle)
+    }
+
     /// The raw state as int32 arrays: Pokémon `(2, 6, len(POKEMON_COLUMNS))`,
     /// sides `(2, len(SIDE_COLUMNS))`, field `(len(FIELD_COLUMNS),)`.
     fn arrays<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
@@ -2333,5 +2339,6 @@ fn _pikapro(m: &Bound<'_, PyModule>) -> PyResult<()> {
     crate::view::register(m)?;
     crate::session::register(m)?;
     crate::query::register(m)?;
+    crate::damage_table::register(m)?;
     Ok(())
 }

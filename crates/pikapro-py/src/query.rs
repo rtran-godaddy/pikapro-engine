@@ -457,7 +457,7 @@ fn parse_board_extra(obj: &Bound<'_, PyAny>, dex: &Dex, active_per_side: usize) 
     Ok(ex)
 }
 
-fn parse_extras(
+pub(crate) fn parse_extras(
     extra: Option<&Bound<'_, PyAny>>,
     batch: usize,
     single: bool,

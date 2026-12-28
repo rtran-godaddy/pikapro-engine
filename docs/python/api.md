@@ -904,6 +904,43 @@ The move slot (0-based) or the team position switched to.
 Showdown's target location of a move: `1`, `2` a foe, `-1`, `-2` the
 user's side; `None` for no target (or not a move).
 
+### `pikapro.damage_tables_from_arrays(format, pokemon, sides, field, extra=None)`
+
+Pass C-contiguous int32 batches in the order of `Battle.arrays()`, with shapes
+`(B, 2, 6, 52)`, `(B, 2, 21)` and `(B, 12)`. Each position gives all the
+attackers' moves against each foe, including hypothetical switch-ins.
+Bench entries assume an empty slot or replace the first active Pokémon,
+without hazards or ability activation on entry. The calculation assumes
+the user gets to move and ignores redirection and move selection restrictions.
+
+- `values` is float32, shape `(B, 2, 6, 4, 6, 2)`, indexed by position,
+  user side, user row, move slot, foe row, then damage and hit probability.
+  Damage is a fraction of maximum HP, before capping at the HP left and
+  before multiplying by the hit probability. It uses one middle roll of
+  92.5%, which is close to the mean of the 16 rolls, not equal to it: the
+  game rounds down at each step, so they differ by up to about 1 HP plus 3%.
+- `marks` is uint8 with the same axes except the last. Codes are 0 for
+  calculated, 1 for approximate, 2 for unsupported, 3 for absent or
+  inapplicable, and 4 for an invalid board. Codes 2–4 have NaN values.
+  Calculated entries differ from the mean only by that rounding.
+  Approximate ones also hang on something the table doesn't follow, such as
+  the number of hits or what others do this turn, or on a fact that is
+  neither in the rows nor in `extra`. They can be far off.
+- `speeds` (int32) and `speed_marks` (uint8) both have shape `(B, 2, 6)`.
+  Higher goes first within one priority, including Trick Room. An absent
+  Pokémon has speed zero, but test for `speed_marks == 3` instead. Mark 1
+  means that a missing fact, such as Slow Start's turns, was assumed.
+
+`extra` gives facts that the rows don't show, one dict or `None` for each
+position, as for `query_hits`. An invalid board doesn't affect the others.
+A row with an empty move slot before a move is invalid too: a battle has none.
+At team preview nobody is active, so every entry is one on one. An empty
+slot, as after a knockout, takes no row away from the bench.
+
+For live engine objects, `pikapro.damage_tables(battles)` and
+`battle.damage_table()` return the first three arrays, with no batch axis
+for a single battle. They use the battle's complete state.
+
 ### `pikapro.query_hits(format, pokemon, sides, field, extra, hits)`
 
 Evaluates all 16 damage rolls (`85..=100`) for each declared hit on a batch

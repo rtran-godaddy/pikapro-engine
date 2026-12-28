@@ -27,6 +27,7 @@ class Battle(format, teams, seed=None, *, log=True, players=None)
     arrays(self, /)
     checkpoint(self, /)
     choice_index(self, /, side, choice)
+    damage_table(self, /)
     event_count: attribute
     events(self, /, start=0)
     forfeit(self, /, side)
@@ -117,6 +118,8 @@ TERRAIN_CODES: list = ['Electric', 'Grassy', 'Misty', 'Psychic']
 VOLATILE_NAMES: list = <list of 128, 2496dff8bbb58a5f>
 WEATHER_CODES: list = ['Sun', 'Rain', 'Sand', 'Snow', 'HarshSun', 'HeavyRain', 'StrongWinds']
 def column(name, columns=<list of 52, eba5cd5370042e6f>)
+def damage_tables(battles)
+def damage_tables_from_arrays(format, pokemon, sides, field, extra=None)
 def export(team, format)
 def formats()
 def kind(value)

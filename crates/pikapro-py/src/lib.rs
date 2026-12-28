@@ -28,6 +28,8 @@ pub mod volatiles;
 pub use pikapro_rl::{arrays, pool, space, teams};
 
 #[cfg(feature = "python")]
+mod damage_table;
+#[cfg(feature = "python")]
 mod outcome;
 #[cfg(feature = "python")]
 mod python;
