@@ -1,0 +1,512 @@
+//! [`Battle::damage_table`]: what every active Pokémon's moves would do to
+//! every foe now, without playing anything.
+//!
+//! It runs the engine's own steps on one scratch copy: the part of `useMove`
+//! that settles the active move (type, category, priority, abilities and
+//! items), each hit step for one target, then the damage calculation with
+//! the middle roll. No second set of rules: what this file adds is the order
+//! of the steps, which `moves.rs` interleaves with effects that must not
+//! happen here.
+//!
+//! # Assumptions
+//!
+//! - The user gets to move: sleep, flinching, paralysis, PP, a disabled or
+//!   locked move are for the caller. So are protection, redirection and what
+//!   anyone else does this turn.
+//! - Damage is that of a hit, before it is limited to the HP left, without a
+//!   critical hit unless one is certain.
+//!
+//! # The middle roll
+//!
+//! Damage stands for the mean over the 16 rolls (85% to 100%), but is one
+//! calculation with a roll of 92.5%, not that mean. The game rounds down
+//! after each step, so the two differ by rounding: `tests/damage_table.rs`
+//! of `pikapro-teams` holds them to 1 HP plus 3% of the damage. That is no
+//! reason for a mark: [`DamageMark::Approximate`] is about facts and draws
+//! the table does not follow, whose effect can be of any size.
+
+use pikapro_data::gen9::{abilities as a, items as i, moves as ids};
+use pikapro_data::{Event, MoveCategory, MoveData, MoveId, MoveTarget, Type};
+
+use super::targeting::{self, Targets};
+use super::{
+    abilities, conditions, effects, events, field, itemmoves, items, moves, multiturn, order, power, protect, queue,
+    switching, volatiles,
+};
+use crate::battle::Battle;
+use crate::outcome::{OutcomeKind, OutcomeName, OutcomeValue};
+use crate::rng::{BattleRng, Seed};
+use crate::state::{
+    BattleState, FieldState, MAX_ACTIVE, MAX_MOVES, MAX_TEAM, PokemonState, Position, SideId, Volatiles,
+};
+
+/// How far to trust one entry of a [`DamageTable`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum DamageMark {
+    /// Calculated by the engine's rules with the middle roll, which is close
+    /// to the mean of the 16 rolls but not equal to it. A damage of 0 means
+    /// the move does nothing to the target.
+    Calculated = 0,
+    /// Calculated too, but it hangs on something the table does not follow
+    /// (a number of hits, this turn's other actions). It can be far off.
+    Approximate = 1,
+    /// A damaging move the table does not cover. The numbers are NaN.
+    NotCalculated = 2,
+    /// Nothing to calculate: a status move, no move, a Pokémon that fainted
+    /// or is not there. The numbers are NaN.
+    #[default]
+    Nothing = 3,
+}
+
+/// One move of one Pokémon against one foe.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DamageEntry {
+    /// The damage of a hit with the middle roll (92.5%), as a share of the
+    /// target's maximum HP: neither limited to the HP left nor multiplied by
+    /// `hit`.
+    pub damage: f32,
+    /// The chance to hit, 0 to 1.
+    pub hit: f32,
+    /// What the two numbers are worth.
+    pub mark: DamageMark,
+}
+
+impl DamageEntry {
+    const NOTHING: DamageEntry = DamageEntry { damage: f32::NAN, hit: f32::NAN, mark: DamageMark::Nothing };
+    const NOT_CALCULATED: DamageEntry = DamageEntry { mark: DamageMark::NotCalculated, ..DamageEntry::NOTHING };
+}
+
+/// See [`Battle::damage_table`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct DamageTable {
+    /// By the user's side, its team position, the move slot and the foe's
+    /// team position.
+    pub entries: [[[[DamageEntry; MAX_TEAM]; MAX_MOVES]; MAX_TEAM]; 2],
+}
+
+impl DamageTable {
+    pub(crate) const NOTHING: DamageTable =
+        DamageTable { entries: [[[[DamageEntry::NOTHING; MAX_TEAM]; MAX_MOVES]; MAX_TEAM]; 2] };
+}
+
+impl Battle {
+    /// The middle-roll damage and hit chance of every move of every active
+    /// Pokémon against every active foe, in the current state. Team positions
+    /// are those of [`SideState::team`](crate::state::SideState): the active
+    /// Pokémon first. Entries of benched Pokémon are
+    /// [`DamageMark::Nothing`].
+    ///
+    /// The battle is only read. `resolve/damage_table.rs` lists what is
+    /// assumed; [`DamageMark`] says which entries to trust.
+    pub fn damage_table(&self) -> DamageTable {
+        let mut table = DamageTable::NOTHING;
+        fill(&self.state, self.scratch(), &mut table);
+        table
+    }
+}
+
+/// The scratch battle, with the four Pokémon in the slots as they were put
+/// there: what to go back to when a handler changed one.
+struct Board<'a> {
+    home: &'a BattleState,
+    b: Battle,
+    placed: [[PokemonState; MAX_ACTIVE]; 2],
+}
+
+/// Fills in `table` for the state `home`, on `b`, a scratch battle in that
+/// state.
+fn fill(home: &BattleState, mut b: Battle, table: &mut DamageTable) {
+    let active = b.format.active_per_side();
+    b.rng = fresh_draws();
+    let slots = |side: SideId| core::array::from_fn(|slot| standing(home, side, slot).unwrap_or_default());
+    let mut board = Board { home, b, placed: SideId::BOTH.map(slots) };
+    for (side, slot) in SideId::BOTH.into_iter().flat_map(|side| (0..MAX_ACTIVE).map(move |slot| (side, slot))) {
+        if let Some(mon) = board.b.state.side_mut(side).team.get_mut(slot) {
+            *mon = board.placed[side.index()][slot];
+        }
+    }
+    for side in SideId::BOTH {
+        let targets: Targets = live(&board.b, side.foe(), active).collect();
+        for user in live(&board.b, side, active).collect::<Targets>().iter().copied() {
+            let mut settled = [const { None::<Settled> }; MAX_MOVES];
+            let moves = board.b.state.at(user).map_or(0, |u| u.moves.len());
+            for (i, kept) in settled.iter_mut().enumerate().take(moves) {
+                let row = &mut table.entries[side.index()][user.slot as usize][i];
+                board.use_on(user, i, &targets, kept, |t, e| row[t.slot as usize] = e);
+            }
+        }
+    }
+    debug_assert!(board.is_home(), "the damage table left a change in its scratch copy");
+}
+
+/// The slots of `side` with a live Pokémon.
+fn live(b: &Battle, side: SideId, active: usize) -> impl Iterator<Item = Position> + '_ {
+    (0..active as u8)
+        .map(move |slot| Position::new(side, slot))
+        .filter(|&p| b.state.at(p).is_some_and(|m| !m.is_fainted()))
+}
+
+/// `mon` for a slot, with a stored Speed that says only which slot: event
+/// handlers of two Pokémon then run in one order, whatever their Speeds. That
+/// order can show in the rounding of a chain of modifiers, and keeping it
+/// makes a pair's damage independent of everyone's Speed.
+fn in_order(side: SideId, slot: usize, mut mon: PokemonState) -> PokemonState {
+    // Not 0, which is what side and field conditions have.
+    mon.speed = -((side.index() * MAX_ACTIVE + slot + 1) as i32);
+    mon
+}
+
+/// The Pokémon at a slot's team position, to put in the slot. One that is not
+/// in play, as at team preview, counts as fainted: it must not pass for an
+/// ally or another target.
+fn standing(home: &BattleState, side: SideId, slot: usize) -> Option<PokemonState> {
+    let s = home.side(side);
+    let mut mon = in_order(side, slot, *s.team.get(slot)?);
+    if s.active[slot].is_none() {
+        mon.hp = 0;
+    }
+    Some(mon)
+}
+
+impl Board<'_> {
+    fn is_home(&self) -> bool {
+        let mut state = self.b.state;
+        for (now, home) in state.sides.iter_mut().zip(&self.home.sides) {
+            now.team
+                .iter_mut()
+                .zip(home.team.iter())
+                .for_each(|(now, home)| (now.speed, now.hp) = (home.speed, home.hp));
+        }
+        state == *self.home
+    }
+
+    fn set_field(&mut self, field: FieldState) {
+        if self.b.state.field != field {
+            self.b.state.field = field;
+            self.b.conditions_changed();
+        }
+    }
+
+    fn restore(&mut self, pos: Position) {
+        self.set_field(self.home.field);
+        let (side, slot) = (pos.side.index(), pos.slot as usize);
+        self.b.state.sides[side].team[slot] = self.placed[side][slot];
+    }
+
+    /// The entries of the user's move slot `i` against each of `targets`.
+    /// `kept` is the move as settled for this slot.
+    fn use_on(
+        &mut self,
+        user: Position,
+        i: usize,
+        targets: &Targets,
+        kept: &mut Option<Settled>,
+        mut put: impl FnMut(Position, DamageEntry),
+    ) {
+        let dex = self.b.format.dex;
+        let move_id = self.placed[user.side.index()][user.slot as usize].moves[i].id;
+        if move_id.index() >= dex.moves.len() {
+            return;
+        }
+        let base = dex.move_(move_id);
+        if base.category == MoveCategory::Status {
+            return;
+        }
+        if not_covered(move_id, base) {
+            targets.iter().for_each(|&t| put(t, DamageEntry::NOT_CALCULATED));
+            return;
+        }
+        let own = reads_target(move_id);
+        for &t in targets.iter() {
+            let calls = self.b.handler_calls;
+            if own || kept.is_none() {
+                let active = settle(&mut self.b, user, move_id, base, t);
+                let mon = (self.b.handler_calls != calls)
+                    .then(|| self.b.state.sides[user.side.index()].team[user.slot as usize]);
+                let tossed = undo_draws(&mut self.b) && move_id == ids::SHELL_SIDE_ARM;
+                let (field, state) = (self.b.state.field, self.b.move_state);
+                *kept = Some(Settled { active, mon, field, state, priority: self.b.order.priority_override, tossed });
+            } else {
+                // Each target is a separate question. A previous TryHit
+                // (e.g. Flash Fire) may have changed accuracy or the user.
+                let kept = kept.as_ref().expect("checked above");
+                self.b.active_move = Some((user, move_id));
+                order::set_active_move(&mut self.b, move_id, None, kept.priority);
+                self.b.move_state = kept.state;
+                self.set_field(kept.field);
+                if let Some(mon) = kept.mon {
+                    self.b.state.sides[user.side.index()].team[user.slot as usize] = mon;
+                }
+            }
+            let settled = kept.as_ref().expect("settled above");
+            let mut entry = settled
+                .active
+                .as_ref()
+                .map_or(NO_EFFECT, |(data, spread)| hit(&mut self.b, user, move_id, data, *spread, t));
+            let tossed = settled.tossed;
+            undo_draws(&mut self.b);
+            if entry.mark == DamageMark::Calculated && tossed {
+                entry.mark = DamageMark::Approximate;
+            }
+            put(t, entry);
+            // Volt Absorb, a resist Berry, ... Tera Shell and Stellar's
+            // boosts are used up without a handler.
+            let shell = self.placed[t.side.index()][t.slot as usize].ability == a::TERA_SHELL;
+            let u = &self.placed[user.side.index()][user.slot as usize];
+            let stellar = u.terastallized && u.tera_type == Type::Stellar;
+            if shell || self.b.handler_calls != calls {
+                // Others note a raised stat: Mirror Herb, Opportunist.
+                let raised =
+                    self.b.state.at(t).map(|m| m.boosts) != Some(self.placed[t.side.index()][t.slot as usize].boosts);
+                self.restore(t);
+                if raised {
+                    (0..self.b.format.active_per_side() as u8)
+                        .for_each(|slot| self.restore(Position::new(user.side, slot)));
+                }
+            }
+            if own || stellar || self.b.handler_calls != calls {
+                self.restore(user);
+            }
+        }
+        self.restore(user);
+    }
+}
+
+/// A move as its user would use it now.
+struct Settled {
+    /// Its active data and whether it is a spread hit; `None` if it fails.
+    active: Option<(MoveData, bool)>,
+    /// The user, if settling the move changed it (Protean, a Choice item).
+    mon: Option<PokemonState>,
+    /// The field, which Echoed Voice changes.
+    field: FieldState,
+    state: events::MoveState,
+    priority: Option<i8>,
+    /// Whether a coin tossed for Shell Side Arm's category. Other draws only
+    /// order handlers of the same Speed.
+    tossed: bool,
+}
+
+/// The scratch battle's random stream, as [`Battle::scratch`] and a board
+/// start it.
+fn fresh_draws() -> BattleRng {
+    BattleRng::new(Seed::fast(0))
+}
+
+/// Whether the last step took a random draw. The stream starts afresh, so
+/// that no entry hangs on the draws before it.
+fn undo_draws(b: &mut Battle) -> bool {
+    let fresh = fresh_draws();
+    let drew = b.rng != fresh;
+    if drew {
+        b.rng = fresh;
+    }
+    drew
+}
+
+/// Damaging moves whose damage hangs on what the table has no answer to: the
+/// damage taken this turn, a random power, another turn, a fainting user.
+fn not_covered(move_id: MoveId, data: &MoveData) -> bool {
+    data.ohko
+        || matches!(
+            move_id,
+            ids::COUNTER
+                | ids::MIRROR_COAT
+                | ids::METAL_BURST
+                | ids::COMEUPPANCE
+                | ids::FINAL_GAMBIT
+                | ids::FLING
+                | ids::PRESENT
+                | ids::FUTURE_SIGHT
+                | ids::DOOM_DESIRE
+                | ids::BEAT_UP
+                | ids::SPIT_UP
+                | ids::ROLLOUT
+                | ids::ICE_BALL
+                | ids::FURY_CUTTER
+                | ids::MAGNITUDE
+        )
+}
+
+/// Moves whose power, or whether they work, depends on this turn's other
+/// actions, on a draw, or on a turn of charging.
+fn depends_on_turn(move_id: MoveId) -> bool {
+    multiturn::is_two_turn(move_id)
+        || matches!(
+            move_id,
+            ids::SUCKER_PUNCH
+                | ids::THUNDERCLAP
+                | ids::UPPER_HAND
+                | ids::FOCUS_PUNCH
+                | ids::SHELL_TRAP
+                | ids::PAYBACK
+                | ids::BOLT_BEAK
+                | ids::FISHIOUS_REND
+                | ids::AVALANCHE
+                | ids::REVENGE
+                | ids::ASSURANCE
+                | ids::LASH_OUT
+                | ids::ROUND
+                | ids::FIRE_PLEDGE
+                | ids::GRASS_PLEDGE
+                | ids::WATER_PLEDGE
+                | ids::FUSION_BOLT
+                | ids::FUSION_FLARE
+                | ids::FICKLE_BEAM
+        )
+}
+
+/// Moves whose own `onModifyMove` or `onTry` reads the target.
+fn reads_target(move_id: MoveId) -> bool {
+    matches!(
+        move_id,
+        ids::HURRICANE
+            | ids::THUNDER
+            | ids::BLEAKWIND_STORM
+            | ids::SANDSEAR_STORM
+            | ids::WILDBOLT_STORM
+            | ids::SHELL_SIDE_ARM
+            | ids::POLTERGEIST
+    )
+}
+
+/// The move fails, or the target is immune.
+const NO_EFFECT: DamageEntry = DamageEntry { damage: 0.0, hit: 0.0, mark: DamageMark::Calculated };
+
+/// `runMove` and `useMoveInner` up to the hit steps: the active move's data
+/// and whether it is a spread hit. `None` if the move fails.
+fn settle(
+    b: &mut Battle,
+    user: Position,
+    move_id: MoveId,
+    base: &'static MoveData,
+    target: Position,
+) -> Option<(MoveData, bool)> {
+    let mon = b.state.at_mut(user).expect("the user is in a slot");
+    mon.active_move_actions = mon.active_move_actions.saturating_add(1);
+    b.active_move = Some((user, move_id));
+    let priority = volatiles::queued_move(b, move_id).0;
+    let priority = queue::modified_priority(b, user, Some(target), move_id, priority);
+    order::set_active_move(b, move_id, None, Some(priority));
+    b.order.called_move = None;
+    b.move_state = events::MoveState::default();
+    b.move_state.ignore_ability = base.unmodelled.contains(&"ignoreAbility");
+    b.move_state.active_target = Some(target);
+    let mut data = *base;
+    if let Some(ty) = moves::modify_type(b, user, move_id) {
+        data.ty = ty;
+    }
+    power::modify_move(b, user, move_id, &mut data, Some(target));
+    moves::modify_type_event(b, user, Some(target), move_id, &mut data);
+    if !conditions::modify_move_event(b, user, Some(target), move_id, &mut data)
+        || !field::modify_move(b, user, move_id, &data)
+    {
+        return None;
+    }
+    b.move_state.category = Some(data.category);
+    b.move_state.ty = Some(data.ty);
+    let spread = matches!(data.target, MoveTarget::AllAdjacent | MoveTarget::AllAdjacentFoes)
+        && targeting::get_move_targets(b, user, &data, target).0.len() > 1;
+    // `TryMove` (heavy rain, Dazzling, Damp), then the move's own `onTry`s.
+    let tried = events::move_event(b, Event::TryMove, user, Some(target), move_id, &data, events::Relay::True);
+    if !tried.is_truthy()
+        || !power::try_move(b, user, move_id)
+        || !power::on_try(b, user, move_id)
+        || !volatiles::try_move(b, user, move_id)
+        || !switching::on_try(b, user, move_id)
+        || !field::try_move(b, move_id)
+        || (matches!(move_id, ids::SNORE | ids::LAST_RESORT) && !order::on_try(b, user, target, move_id))
+        || !itemmoves::on_try(b, user, target, move_id)
+    {
+        return None;
+    }
+    // `PrepareHit`: Protean, Parental Bond.
+    b.move_state.spread_hit = spread;
+    let relay = events::move_event(b, Event::PrepareHit, user, Some(target), move_id, &data, events::Relay::True);
+    if !relay.is_truthy() {
+        return None;
+    }
+    if b.move_state.parental_bond {
+        data.multihit = Some((2, 2));
+    }
+    Some((data, spread))
+}
+
+/// `trySpreadMoveHit`'s steps for one target, then its damage.
+#[expect(clippy::float_arithmetic, reason = "read-only table output ratios, never used by battle resolution")]
+fn hit(
+    b: &mut Battle,
+    user: Position,
+    move_id: MoveId,
+    data: &MoveData,
+    spread: bool,
+    target: Position,
+) -> DamageEntry {
+    b.move_state.active_target = Some(target);
+    b.move_state.hit_number = 1;
+    if !field::try_hit(b, target, user, move_id, data) {
+        return NO_EFFECT;
+    }
+    let mut one: Targets = [target].into_iter().collect();
+    moves::try_hit_event(b, &mut one, user, move_id, data);
+    if one.is_empty()
+        || (!moves::ignores_type_immunity(b, move_id, data) && !events::run_immunity(b, target, data.ty, false))
+        || !protect::try_immunity(b, target, user, data)
+        || !power::try_immunity(b, target, user, move_id)
+    {
+        return NO_EFFECT;
+    }
+    let chance = match effects::accuracy(b, user, target, move_id, data) {
+        Ok(chance) => chance.map_or(1.0, |c| c.min(100) as f32 / 100.0),
+        Err(_) => return NO_EFFECT,
+    };
+    let typeless = move_id == ids::STRUGGLE;
+    let roll = |b: &mut Battle, n: u8| {
+        let fixed = power::damage_callback(b, user, target, move_id)
+            .or_else(|| effects::fixed_damage(b, user, target, move_id, data));
+        fixed.or_else(|| moves::middle_damage(b, user, target, move_id, data, spread, typeless, n)).unwrap_or(0) as f32
+    };
+    if move_id == ids::FICKLE_BEAM {
+        // Three times in ten its power doubles: the mean of both.
+        let all_out = |value| OutcomeName {
+            kind: OutcomeKind::Effect,
+            user: Some(user),
+            target: None,
+            move_id: Some(move_id),
+            effect: Some("ficklebeam".into()),
+            hit: None,
+            nth: None,
+            turn: b.turn(),
+            value: OutcomeValue::Happens(value),
+        };
+        let cases = [(false, 0.7), (true, 0.3)].map(|(value, share)| (all_out(value), share));
+        let mut damage = 0.0;
+        for (name, share) in cases {
+            b.set_outcomes(vec![name]);
+            damage += share * roll(b, 1);
+        }
+        b.outcomes = None;
+        let max_hp = f32::from(b.state.side(target.side).team[target.slot as usize].max_hp());
+        return DamageEntry { damage: damage / max_hp, hit: chance, mark: DamageMark::Approximate };
+    }
+    let grows = matches!(move_id, ids::TRIPLE_AXEL | ids::TRIPLE_KICK) || b.move_state.parental_bond;
+    let mut damage = roll(b, 1);
+    match data.multihit {
+        Some((_, n)) if grows => (2..=n).for_each(|n| damage += roll(b, n)),
+        Some(_) => damage *= effects::mean_hit_count(b, user, data),
+        None => {}
+    }
+    let foe = &b.state.side(target.side).team[target.slot as usize];
+    let max_hp = f32::from(foe.max_hp());
+    let approximate = data.multihit.is_some()
+        || depends_on_turn(move_id)
+        || foe.volatiles.has(Volatiles::SUBSTITUTE)
+        || multiturn::is_semi_invulnerable(b, target)
+        || abilities::has_ability(b, user, a::ANALYTIC)
+        || items::has_item(b, user, i::ZOOM_LENS)
+        || abilities::has_ability(b, target, a::DISGUISE)
+        || abilities::has_ability(b, target, a::ICE_FACE);
+    let mark = if approximate { DamageMark::Approximate } else { DamageMark::Calculated };
+    DamageEntry { damage: damage / max_hp, hit: chance, mark }
+}

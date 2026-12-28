@@ -121,6 +121,7 @@ pub use legal::LegalActions;
 pub use outcome::{OutcomeKind, OutcomeName, OutcomeReport, OutcomeStatus, OutcomeValue};
 pub use pikapro_data::{Regulation, RegulationFormatKind};
 pub use request::Request;
+pub use resolve::damage_table::{DamageEntry, DamageMark, DamageTable};
 pub use result::{BattleResult, EndReason};
 pub use rng::{BattleRng, Seed};
 pub use state::{
