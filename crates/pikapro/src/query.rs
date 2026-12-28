@@ -424,6 +424,10 @@ impl Board {
         Ok(Board { battle, extra })
     }
 
+    pub(crate) fn into_battle(self) -> Battle {
+        self.battle
+    }
+
     /// The scratch battle's state.
     pub fn state(&self) -> &BattleState {
         self.battle.state()
@@ -892,8 +896,12 @@ fn check_declared(board: &Board, decl: &DeclaredAction) -> Result<(), &'static s
 
 /// Checks whether a Pokémon's speed-related extra facts are present.
 fn check_speed_facts(battle: &Battle, extra: &BoardExtra, pos: Position) -> Result<(), &'static str> {
+    speed_facts(battle, &extra.pokemon[pos.side.index()][pos.slot as usize], pos)
+}
+
+/// [`check_speed_facts`], with the facts of the Pokémon at `pos`.
+pub(crate) fn speed_facts(battle: &Battle, mon_extra: &PokemonExtra, pos: Position) -> Result<(), &'static str> {
     let Some(mon) = battle.state.at(pos) else { return Ok(()) };
-    let mon_extra = &extra.pokemon[pos.side.index()][pos.slot as usize];
     if mon.ability == a::UNBURDEN
         && mon.item.is_none()
         && !resolve::abilities::ignoring_ability(battle, pos)
