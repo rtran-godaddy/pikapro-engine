@@ -94,6 +94,7 @@
 pub mod battle;
 pub mod checkpoint;
 pub mod choice;
+mod damage_arrays;
 pub mod event;
 pub mod format;
 pub mod legal;
@@ -115,6 +116,7 @@ pub use pikapro_data as data;
 pub use battle::{Battle, BattleOptions, Progress};
 pub use checkpoint::{CHECKPOINT_FORMAT_VERSION, CHECKPOINT_RULES_VERSION, CheckpointError};
 pub use choice::{Choice, ChoiceError, SlotAction, Target, TeamOrder};
+pub use damage_arrays::damage_table_from_arrays;
 pub use event::{BattleEvent, EventLog};
 pub use format::{Clauses, Format, GameType, Gimmick, Gimmicks, LevelRule, Mechanics, StatSystem, TeamPreview};
 pub use legal::LegalActions;

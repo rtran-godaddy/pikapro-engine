@@ -33,7 +33,7 @@
 //! the table does not follow, whose effect can be of any size.
 
 use pikapro_data::gen9::{abilities as a, items as i, moves as ids};
-use pikapro_data::{Event, MoveCategory, MoveData, MoveId, MoveTarget};
+use pikapro_data::{Event, MoveCategory, MoveData, MoveId, MoveTarget, Type};
 
 use super::targeting::{self, Targets};
 use super::{
@@ -42,6 +42,7 @@ use super::{
 };
 use crate::battle::Battle;
 use crate::outcome::{OutcomeKind, OutcomeName, OutcomeValue};
+use crate::query::{BoardExtra, PokemonExtra, speed_facts};
 use crate::rng::{BattleRng, Seed};
 use crate::state::{
     BattleState, FieldState, MAX_ACTIVE, MAX_MOVES, MAX_TEAM, PokemonState, Position, SideId, Volatiles,
@@ -56,7 +57,8 @@ pub enum DamageMark {
     /// the move does nothing to the target.
     Calculated = 0,
     /// Calculated too, but it hangs on something the table does not follow
-    /// (a number of hits, this turn's other actions). It can be far off.
+    /// (a number of hits, this turn's other actions) or was not told (a fact
+    /// that rows don't show). It can be far off.
     Approximate = 1,
     /// A damaging move the table does not cover. The numbers are NaN.
     NotCalculated = 2,
@@ -64,6 +66,9 @@ pub enum DamageMark {
     /// or is not there. The numbers are NaN.
     #[default]
     Nothing = 3,
+    /// The position can't be: every entry and Speed of the table has this
+    /// mark, and there are no numbers.
+    BadPosition = 4,
 }
 
 /// One move of one Pokémon against one foe.
@@ -94,8 +99,9 @@ pub struct DamageTable {
     /// first), so Trick Room is in it. 0 where there is none, but only
     /// `speed_marks` says so for certain.
     pub speed: [[i32; MAX_TEAM]; 2],
-    /// [`DamageMark::Calculated`] for each Speed, or
-    /// [`DamageMark::Nothing`] for a fainted or no Pokémon.
+    /// What each Speed is worth: calculated, approximate (a fact that rows
+    /// don't show was assumed), nothing (fainted or no Pokémon) or a bad
+    /// position.
     pub speed_marks: [[DamageMark; MAX_TEAM]; 2],
 }
 
@@ -118,9 +124,17 @@ impl Battle {
     /// assumed; [`DamageMark`] says which entries to trust.
     pub fn damage_table(&self) -> DamageTable {
         let mut table = DamageTable::NOTHING;
-        fill(&self.state, self.scratch(), &mut table);
+        fill(&self.state, self.scratch(), None, &mut table);
         table
     }
+}
+
+/// What the giver of a position's rows knew beyond them.
+#[derive(Clone, Copy)]
+pub(crate) struct Facts<'a> {
+    pub(crate) extra: &'a BoardExtra,
+    /// Within a turn, as when a fainted Pokémon is replaced: some have acted.
+    pub(crate) mid_turn: bool,
 }
 
 /// The scratch battle, with the Pokémon in the slots as they were put there:
@@ -128,15 +142,18 @@ impl Battle {
 struct Board<'a> {
     home: &'a BattleState,
     b: Battle,
+    facts: Option<Facts<'a>>,
     placed: [[PokemonState; MAX_ACTIVE]; 2],
     /// The slot a benched Pokémon of each side stands in.
     entry: [usize; 2],
     active: usize,
+    /// Whether anyone here has a move that adds a type.
+    adds_types: bool,
 }
 
 /// Fills in `table` for the state `home`, on `b`, a scratch battle in that
-/// state.
-fn fill(home: &BattleState, mut b: Battle, table: &mut DamageTable) {
+/// state. `facts` is given when the state was rebuilt from rows.
+pub(crate) fn fill(home: &BattleState, mut b: Battle, facts: Option<Facts<'_>>, table: &mut DamageTable) {
     let active = b.format.active_per_side();
     b.rng = fresh_draws();
     let slots = |side: SideId| core::array::from_fn(|slot| standing(home, side, slot).unwrap_or_default());
@@ -144,7 +161,15 @@ fn fill(home: &BattleState, mut b: Battle, table: &mut DamageTable) {
         let filled = &home.side(side).active;
         (0..active).find(|&slot| filled[slot].is_none()).unwrap_or(0)
     };
-    let mut board = Board { home, b, placed: SideId::BOTH.map(slots), entry: SideId::BOTH.map(entry), active };
+    let mut board = Board {
+        home,
+        b,
+        facts,
+        placed: SideId::BOTH.map(slots),
+        entry: SideId::BOTH.map(entry),
+        active,
+        adds_types: home.sides.iter().any(|s| s.team.iter().any(|m| m.moves.iter().any(|m| adds_type(m.id)))),
+    };
     for (side, slot) in SideId::BOTH.into_iter().flat_map(|side| (0..active).map(move |slot| (side, slot))) {
         if let Some(mon) = board.b.state.side_mut(side).team.get_mut(slot) {
             *mon = board.placed[side.index()][slot];
@@ -159,7 +184,10 @@ fn fill(home: &BattleState, mut b: Battle, table: &mut DamageTable) {
                 let user = Position::new(side, slot as u8);
                 let id = board.b.state.at(user).expect("a live Pokémon").id;
                 table.speed[side.index()][at] = super::mon_action_speed(&mut board.b, queue::MonRef { side, id });
-                table.speed_marks[side.index()][at] = DamageMark::Calculated;
+                let known = n > 0
+                    || facts.is_none_or(|f| speed_facts(&board.b, &f.extra.pokemon[side.index()][at], user).is_ok());
+                table.speed_marks[side.index()][at] =
+                    if known { DamageMark::Calculated } else { DamageMark::Approximate };
                 undo_draws(&mut board.b);
             }
             let mut settled = [const { [const { None::<Settled> }; MAX_MOVES] }; MAX_ACTIVE];
@@ -220,10 +248,15 @@ fn standing(home: &BattleState, side: SideId, slot: usize) -> Option<PokemonStat
 
 /// Marks an Unnerve as announced, as it is from its holder's entry on: only
 /// then do foes not eat their Berries.
-fn announce(mon: &mut PokemonState) {
+pub(crate) fn announce(mon: &mut PokemonState) {
     if matches!(mon.ability, a::UNNERVE | a::AS_ONE_GLASTRIER | a::AS_ONE_SPECTRIER) {
         mon.volatile_counters.ability_state.unnerved = true;
     }
+}
+
+/// Moves that add a type, which no row shows.
+fn adds_type(move_id: MoveId) -> bool {
+    matches!(move_id, ids::TRICK_OR_TREAT | ids::FORESTS_CURSE)
 }
 
 impl Board<'_> {
@@ -363,6 +396,87 @@ impl Board<'_> {
             && self.home.side(user.side).total_fainted > 0
     }
 
+    /// Whether the entry hangs on a fact that the caller did not give, so
+    /// that [`assume`] had to guess it: those `query_hit` asks for.
+    fn guesses(
+        &self,
+        Facts { extra: facts, mid_turn }: Facts<'_>,
+        (user, at): (Position, usize),
+        (target, foe): (Position, usize),
+        move_id: MoveId,
+    ) -> bool {
+        let known = |pos: Position, at: usize| &facts.pokemon[pos.side.index()][at];
+        let (u, t) = (
+            &self.placed[user.side.index()][user.slot as usize],
+            &self.placed[target.side.index()][target.slot as usize],
+        );
+        let (ux, tx) = (known(user, at), known(target, foe));
+        let out = |at: usize| self.home.side(user.side).is_active(at as u8);
+        let paradox = Volatiles::PROTOSYNTHESIS | Volatiles::QUARK_DRIVE;
+        let no_added = |m: &PokemonState, x: &PokemonExtra, at: bool| {
+            self.adds_types && at && !m.terastallized && x.added_type.is_none()
+        };
+        let volatile = |m: &PokemonState, flag: u128, known: bool| !known && m.volatiles.has(flag);
+        // Facts that begin anew with a Pokémon's turn on the field. It may
+        // have acted if it has been there for a turn, or this turn after
+        // others moved, or has used a move; a Dancer's copy leaves no trace.
+        // Else they are known: a benched Pokémon comes in anew.
+        let acted = out(at)
+            && (u.active_turns > 1
+                || mid_turn && u.active_turns == 1
+                || u.last_move.is_some()
+                || u.ability == a::DANCER);
+        volatile(u, paradox, ux.paradox_stat.is_some())
+            || volatile(t, paradox, tx.paradox_stat.is_some())
+            || volatile(u, Volatiles::TRANSFORMED, ux.transform_species.is_some())
+            || volatile(t, Volatiles::TRANSFORMED, tx.transform_species.is_some())
+            // The streak also ends if the move did not succeed last turn.
+            || volatile(
+                u,
+                Volatiles::METRONOME,
+                ux.metronome_count.is_some() && ux.metronome_move.is_some() && ux.move_last_turn.is_some(),
+            )
+            || volatile(u, Volatiles::HELPING_HAND, ux.helping_hand.is_some())
+            || volatile(u, Volatiles::ROOST, ux.original_types.is_some())
+            || volatile(t, Volatiles::ROOST, tx.original_types.is_some())
+            || u.volatiles.has(Volatiles::LOCK_ON)
+            // Its crit stages are two for a Pokémon that was a Dragon when
+            // cheered, which no fact says.
+            || u.volatiles.has(Volatiles::DRAGON_CHEER)
+            || (t.volatiles.has(Volatiles::CHARGING) && tx.charge_move.is_none())
+            || no_added(u, ux, out(at))
+            || no_added(t, tx, self.home.side(target.side).is_active(foe as u8))
+            || (u.terastallized
+                && (ux.pre_tera_types.is_none()
+                    || if u.tera_type == Type::Stellar {
+                        ux.stellar_boosted.is_none()
+                    } else {
+                        ux.original_types.is_none()
+                    }))
+            || match u.ability {
+                a::PROTEAN | a::LIBERO => acted && ux.protean_used.is_none(),
+                a::SUPREME_OVERLORD => {
+                    out(at) && self.home.side(user.side).total_fainted > 0 && ux.supreme_overlord.is_none()
+                }
+                a::SLOW_START => out(at) && ux.slow_start.is_none(),
+                a::STANCE_CHANGE | a::GULP_MISSILE => ux.evs.is_none() || ux.ivs.is_none() || ux.nature.is_none(),
+                _ => false,
+            }
+            || match move_id {
+                ids::RAGE_FIST => ux.times_attacked.is_none(),
+                ids::FAKE_OUT | ids::FIRST_IMPRESSION => acted && ux.active_move_actions.is_none(),
+                ids::STOMPING_TANTRUM | ids::TEMPER_FLARE => out(at) && ux.move_last_turn.is_none(),
+                ids::RETALIATE => facts.sides[user.side.index()].fainted_last_turn.is_none(),
+                ids::ECHOED_VOICE => facts.field.echoed_voice.is_none(),
+                ids::LAST_RESORT => out(at) && ux.used_moves.is_none(),
+                ids::BELCH => ux.ate_berry.is_none(),
+                ids::ELECTRO_BALL | ids::GYRO_BALL => {
+                    speed_facts(&self.b, ux, user).is_err() || speed_facts(&self.b, tx, target).is_err()
+                }
+                _ => false,
+            }
+    }
+
     /// The entries of the user's move slot `i` against each of `targets`.
     /// `kept` is the move as an earlier lineup of foes settled it.
     fn use_on(
@@ -412,7 +526,11 @@ impl Board<'_> {
                 .map_or(NO_EFFECT, |(data, spread)| hit(&mut self.b, user, move_id, data, *spread, t));
             let tossed = settled.tossed;
             undo_draws(&mut self.b);
-            if entry.mark == DamageMark::Calculated && (tossed || self.uncounted(user, at)) {
+            if entry.mark == DamageMark::Calculated
+                && (tossed
+                    || self.uncounted(user, at)
+                    || self.facts.is_some_and(|facts| self.guesses(facts, (user, at), (t, foe(t)), move_id)))
+            {
                 entry.mark = DamageMark::Approximate;
             }
             put(foe(t), entry);
