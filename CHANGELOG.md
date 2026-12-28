@@ -9,8 +9,8 @@ package has its own [changelog](crates/pikapro-py/CHANGELOG.md).
 ### Added
 
 - `Battle::damage_table` (`DamageTable`, `DamageEntry`, `DamageMark`):
-  the damage and hit chance of every active Pokémon's moves against every
-  active foe, without playing anything.
+  the damage and hit chance of every Pokémon's moves against every foe,
+  without playing anything.
 - `pikapro::checkpoint` (`Battle::checkpoint`, `Battle::from_checkpoint`,
   `CheckpointError`, `CHECKPOINT_FORMAT_VERSION`,
   `CHECKPOINT_RULES_VERSION`, `data_fingerprint`): save a complete battle

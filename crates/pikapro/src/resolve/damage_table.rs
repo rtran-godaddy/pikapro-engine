@@ -1,5 +1,5 @@
-//! [`Battle::damage_table`]: what every active Pokémon's moves would do to
-//! every foe now, without playing anything.
+//! [`Battle::damage_table`]: what every Pokémon's moves would do to every
+//! foe now, without playing anything.
 //!
 //! It runs the engine's own steps on one scratch copy: the part of `useMove`
 //! that settles the active move (type, category, priority, abilities and
@@ -13,6 +13,11 @@
 //! - The user gets to move: sleep, flinching, paralysis, PP, a disabled or
 //!   locked move are for the caller. So are protection, redirection and what
 //!   anyone else does this turn.
+//! - A benched Pokémon counts as if it had just switched in, with no entry
+//!   effect of its own or against it (no Intimidate, hazards, weather). It
+//!   stands in its side's first empty or fainted slot, else in the first
+//!   slot, in place of the Pokémon there. At team preview everyone is
+//!   benched: each entry is one on one.
 //! - Damage is that of a hit, before it is limited to the HP left, without a
 //!   critical hit unless one is certain.
 //!
@@ -31,7 +36,7 @@ use pikapro_data::{Event, MoveCategory, MoveData, MoveId, MoveTarget};
 use super::targeting::{self, Targets};
 use super::{
     abilities, boosts, conditions, effects, events, field, itemmoves, items, moves, multiturn, order, power, protect,
-    queue, switching, volatiles,
+    queue, status, switching, volatiles,
 };
 use crate::battle::Battle;
 use crate::outcome::{OutcomeKind, OutcomeName, OutcomeValue};
@@ -91,11 +96,10 @@ impl DamageTable {
 }
 
 impl Battle {
-    /// The middle-roll damage and hit chance of every move of every active
-    /// Pokémon against every active foe, in the current state. Team positions
-    /// are those of [`SideState::team`](crate::state::SideState): the active
-    /// Pokémon first. Entries of benched Pokémon are
-    /// [`DamageMark::Nothing`].
+    /// The middle-roll damage and hit chance of every move of every Pokémon
+    /// against every foe, in the current state. Team positions are those of
+    /// [`SideState::team`](crate::state::SideState): the active Pokémon
+    /// first.
     ///
     /// The battle is only read. `resolve/damage_table.rs` lists what is
     /// assumed; [`DamageMark`] says which entries to trust.
@@ -112,6 +116,8 @@ struct Board<'a> {
     home: &'a BattleState,
     b: Battle,
     placed: [[PokemonState; MAX_ACTIVE]; 2],
+    /// The slot a benched Pokémon of each side stands in.
+    entry: [usize; 2],
     active: usize,
 }
 
@@ -121,31 +127,53 @@ fn fill(home: &BattleState, mut b: Battle, table: &mut DamageTable) {
     let active = b.format.active_per_side();
     b.rng = fresh_draws();
     let slots = |side: SideId| core::array::from_fn(|slot| standing(home, side, slot).unwrap_or_default());
-    let mut board = Board { home, b, placed: SideId::BOTH.map(slots), active };
+    let entry = |side: SideId| {
+        let filled = &home.side(side).active;
+        (0..active).find(|&slot| filled[slot].is_none()).unwrap_or(0)
+    };
+    let mut board = Board { home, b, placed: SideId::BOTH.map(slots), entry: SideId::BOTH.map(entry), active };
     for (side, slot) in SideId::BOTH.into_iter().flat_map(|side| (0..active).map(move |slot| (side, slot))) {
         if let Some(mon) = board.b.state.side_mut(side).team.get_mut(slot) {
             *mon = board.placed[side.index()][slot];
         }
     }
     for side in SideId::BOTH {
-        let targets: Targets = live(&board.b, side.foe(), active).collect();
-        for user in live(&board.b, side, active).collect::<Targets>().iter().copied() {
-            let mut settled = [const { None::<Settled> }; MAX_MOVES];
-            let moves = board.b.state.at(user).map_or(0, |u| u.moves.len());
-            for (i, kept) in settled.iter_mut().enumerate().take(moves) {
-                let row = &mut table.entries[side.index()][user.slot as usize][i];
-                board.use_on(user, i, &targets, kept, |t, e| row[t.slot as usize] = e);
+        let foes = side.foe();
+        // The active Pokémon, then each benched one in turn.
+        for n in board.lineups(side) {
+            board.bring_in(side, n);
+            let mut settled = [const { [const { None::<Settled> }; MAX_MOVES] }; MAX_ACTIVE];
+            for m in board.lineups(foes) {
+                let foe = |slot: usize| if m == 0 { slot } else { m - 1 };
+                board.bring_in(foes, m);
+                let targets: Targets = board.newcomers(foes, m).map(|(t, _)| Position::new(foes, t as u8)).collect();
+                if targets.is_empty() {
+                    continue;
+                }
+                // The first foes settle each move; benched ones reuse that
+                // unless they (or the one they replace) have a say in it.
+                let again = m > 0 && board.has_a_say(foes, m);
+                for (slot, at) in board.newcomers(side, n) {
+                    let user = Position::new(side, slot as u8);
+                    for (i, kept) in
+                        settled[slot].iter_mut().enumerate().take(board.b.state.at(user).map_or(0, |u| u.moves.len()))
+                    {
+                        if again {
+                            *kept = None;
+                        }
+                        let row = &mut table.entries[side.index()][at][i];
+                        board.use_on((user, at), i, &targets, kept, |t| foe(t.slot as usize), |t, e| row[t] = e);
+                    }
+                }
+                if again {
+                    settled = [const { [const { None }; MAX_MOVES] }; MAX_ACTIVE];
+                }
             }
+            board.send_back(foes);
         }
+        board.send_back(side);
     }
     debug_assert!(board.is_home(), "the damage table left a change in its scratch copy");
-}
-
-/// The slots of `side` with a live Pokémon.
-fn live(b: &Battle, side: SideId, active: usize) -> impl Iterator<Item = Position> + '_ {
-    (0..active as u8)
-        .map(move |slot| Position::new(side, slot))
-        .filter(|&p| b.state.at(p).is_some_and(|m| !m.is_fainted()))
 }
 
 /// `mon` for a slot, with a stored Speed that says only which slot: event
@@ -170,7 +198,103 @@ fn standing(home: &BattleState, side: SideId, slot: usize) -> Option<PokemonStat
     Some(mon)
 }
 
+/// Marks an Unnerve as announced, as it is from its holder's entry on: only
+/// then do foes not eat their Berries.
+fn announce(mon: &mut PokemonState) {
+    if matches!(mon.ability, a::UNNERVE | a::AS_ONE_GLASTRIER | a::AS_ONE_SPECTRIER) {
+        mon.volatile_counters.ability_state.unnerved = true;
+    }
+}
+
 impl Board<'_> {
+    /// 0 for the side as it stands, then `at + 1` for each live Pokémon at a
+    /// team position `at` that is not in play: the bench, or everyone at team
+    /// preview.
+    fn lineups(&self, side: SideId) -> impl Iterator<Item = usize> + use<> {
+        let s = self.home.side(side);
+        let live = s.team.iter().enumerate().filter(|(at, m)| !m.is_fainted() && !s.is_active(*at as u8));
+        let bits = live.fold(0u8, |bits, (at, _)| bits | 1 << at);
+        (0..=MAX_TEAM).filter(move |&n| n == 0 || bits & 1 << (n - 1) != 0)
+    }
+
+    /// The slot and team position of each live Pokémon that lineup `n` of
+    /// `side` adds.
+    fn newcomers(&self, side: SideId, n: usize) -> impl Iterator<Item = (usize, usize)> + use<> {
+        let entry = self.entry[side.index()];
+        let live: [bool; MAX_ACTIVE] = core::array::from_fn(|slot| {
+            slot < self.active && self.b.state.at(Position::new(side, slot as u8)).is_some_and(|m| !m.is_fainted())
+        });
+        (0..self.active)
+            .filter(move |&slot| live[slot] && (n == 0 || slot == entry))
+            .map(move |slot| (slot, if n == 0 { slot } else { n - 1 }))
+    }
+
+    /// Puts back the Pokémon `side` has in play.
+    fn send_back(&mut self, side: SideId) {
+        let slot = self.entry[side.index()];
+        let s = self.home.side(side);
+        self.b.state.side_mut(side).active = s.active;
+        if let Some(mon) = standing(self.home, side, slot) {
+            self.b.state.side_mut(side).team[slot] = mon;
+            self.placed[side.index()][slot] = mon;
+        }
+    }
+
+    /// Puts lineup `n` of `side` in play.
+    fn bring_in(&mut self, side: SideId, n: usize) {
+        if n == 0 {
+            return self.send_back(side);
+        }
+        let incoming = &self.home.side(side).team[n - 1];
+        // What `switch_in` does to the incoming Pokémon's own state. The one
+        // it replaces is not put on the bench: nothing here reads that.
+        let slot = self.entry[side.index()];
+        let b = &mut self.b;
+        let s = b.state.side_mut(side);
+        s.active[slot] = Some(slot as u8);
+        let mon = &mut s.team[slot];
+        *mon = *incoming;
+        let attacked = mon.volatile_counters.times_attacked;
+        mon.clear_volatile_state();
+        mon.volatile_counters.times_attacked = attacked;
+        mon.active_move_actions = 0;
+        mon.record.used_moves = 0;
+        if let Some(types) = abilities::switchin::multitype_types_of(&b.format, mon) {
+            mon.base_types = types;
+            mon.types = mon.tera_types().unwrap_or(types);
+        }
+        status::switch_in(mon);
+        *mon = in_order(side, slot, *mon);
+        let pos = Position::new(side, slot as u8);
+        abilities::new_ability_state(b, pos);
+        items::new_item_state(b, pos);
+        announce(b.state.at_mut(pos).expect("just put there"));
+        self.placed[side.index()][slot] = b.state.side(side).team[slot];
+    }
+
+    /// Whether lineup `n` of `side` can change how a foe's move settles, seen
+    /// from the lineup as it stands: another number of targets, an ability or
+    /// item that handles those events for others, or one that suppresses
+    /// abilities or weather.
+    fn has_a_say(&self, side: SideId, n: usize) -> bool {
+        const SETTLING: [Event; 5] =
+            [Event::ModifyPriority, Event::ModifyType, Event::ModifyMove, Event::TryMove, Event::PrepareHit];
+        let s = self.home.side(side);
+        let slot = self.entry[side.index()];
+        if s.active[slot].is_none() {
+            return true;
+        }
+        let dex = self.b.format.dex;
+        [&s.team[slot], &s.team[n - 1]].into_iter().any(|mon| {
+            let mut events = dex.ability(mon.ability).events_prefixed.0;
+            events |= mon.item.map_or(0, |i| dex.item(i).events_prefixed.0);
+            SETTLING.iter().any(|&e| events & (1 << e as u32) != 0)
+                // Not a target, so a spread move may be left with one.
+                || mon.volatiles.has(Volatiles::COMMANDING)
+                || matches!(mon.ability, a::NEUTRALIZING_GAS | a::CLOUD_NINE | a::AIR_LOCK)
+        })
+    }
+
     fn is_home(&self) -> bool {
         let mut state = self.b.state;
         for (now, home) in state.sides.iter_mut().zip(&self.home.sides) {
@@ -211,15 +335,24 @@ impl Board<'_> {
         }
     }
 
+    /// Supreme Overlord counts the fainted allies on entry, which is left out
+    /// for a benched Pokémon.
+    fn uncounted(&self, user: Position, at: usize) -> bool {
+        !self.home.side(user.side).is_active(at as u8)
+            && self.placed[user.side.index()][user.slot as usize].ability == a::SUPREME_OVERLORD
+            && self.home.side(user.side).total_fainted > 0
+    }
+
     /// The entries of the user's move slot `i` against each of `targets`.
-    /// `kept` is the move as settled for this slot.
+    /// `kept` is the move as an earlier lineup of foes settled it.
     fn use_on(
         &mut self,
-        user: Position,
+        (user, at): (Position, usize),
         i: usize,
         targets: &Targets,
         kept: &mut Option<Settled>,
-        mut put: impl FnMut(Position, DamageEntry),
+        foe: impl Fn(Position) -> usize,
+        mut put: impl FnMut(usize, DamageEntry),
     ) {
         let dex = self.b.format.dex;
         let move_id = self.placed[user.side.index()][user.slot as usize].moves[i].id;
@@ -231,7 +364,7 @@ impl Board<'_> {
             return;
         }
         if not_covered(move_id, base) {
-            targets.iter().for_each(|&t| put(t, DamageEntry::NOT_CALCULATED));
+            targets.iter().for_each(|&t| put(foe(t), DamageEntry::NOT_CALCULATED));
             return;
         }
         let own = reads_target(move_id);
@@ -259,10 +392,10 @@ impl Board<'_> {
                 .map_or(NO_EFFECT, |(data, spread)| hit(&mut self.b, user, move_id, data, *spread, t));
             let tossed = settled.tossed;
             undo_draws(&mut self.b);
-            if entry.mark == DamageMark::Calculated && tossed {
+            if entry.mark == DamageMark::Calculated && (tossed || self.uncounted(user, at)) {
                 entry.mark = DamageMark::Approximate;
             }
-            put(t, entry);
+            put(foe(t), entry);
             self.restore();
         }
     }
