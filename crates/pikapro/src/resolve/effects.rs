@@ -39,6 +39,51 @@ pub(crate) fn hit_step_accuracy(
     move_id: MoveId,
     data: &MoveData,
 ) -> bool {
+    let Ok(acc) = accuracy(battle, user, target, move_id, data) else {
+        let target_actor = actor(battle, target);
+        battle.emit(BattleEvent::OhkoImmune { target: target_actor });
+        return false;
+    };
+    let label = || Label::new(OutcomeKind::Hit).user(user).target(target).of_move(move_id).hit(1);
+    match acc {
+        None => {
+            if battle.outcomes.is_some() {
+                battle.settle_chance(label(), true, true, false);
+            }
+            true
+        }
+        Some(acc) if battle.chance_named(acc, 100, label) => true,
+        miss => {
+            // A `smartTarget` move's first miss is silent and
+            // turns `smartTarget` off.
+            if !super::order::smart_target_missed(battle) {
+                let (user_actor, target_actor) = (actor(battle, user), actor(battle, target));
+                super::moves::attr_miss(battle);
+                battle.emit(BattleEvent::Miss { user: user_actor, target: target_actor });
+            }
+            // Blunder Policy.
+            if !data.ohko && miss.is_some() {
+                super::items::consumed::after_miss(battle, user);
+            }
+            false
+        }
+    }
+}
+
+/// A one-hit KO move on a target of a higher level, or Sheer Cold on an Ice
+/// type.
+pub(crate) struct OhkoImmune;
+
+/// The chance out of 100 [`hit_step_accuracy`] draws with, `None` for a hit
+/// that needs no draw.
+#[inline(always)]
+pub(crate) fn accuracy(
+    battle: &mut Battle,
+    user: Position,
+    target: Position,
+    move_id: MoveId,
+    data: &MoveData,
+) -> Result<Option<u32>, OhkoImmune> {
     let attacker = battle.state.at(user).expect("user is active");
     let defender = battle.state.at(target).expect("target is active");
     let acc = if data.ohko && super::multiturn::is_semi_invulnerable(battle, target) {
@@ -51,9 +96,7 @@ pub(crate) fn hit_step_accuracy(
         if attacker.level >= defender.level && !(ice && has_type(defender, Type::Ice)) {
             acc += (attacker.level - defender.level) as u32;
         } else {
-            let target_actor = actor(battle, target);
-            battle.emit(BattleEvent::OhkoImmune { target: target_actor });
-            return false;
+            return Err(OhkoImmune);
         }
         Some(acc)
     } else {
@@ -95,7 +138,7 @@ pub(crate) fn hit_step_accuracy(
     let self_status = data.target == MoveTarget::User
         && data.category == MoveCategory::Status
         && !super::multiturn::is_semi_invulnerable(battle, target);
-    let acc = if self_status || super::status::always_hits(battle, user, move_id) {
+    Ok(if self_status || super::status::always_hits(battle, user, move_id) {
         None
     } else {
         let relay = acc.map_or(Relay::True, |a| Relay::Num(a as i32));
@@ -104,31 +147,7 @@ pub(crate) fn hit_step_accuracy(
             Relay::True => None,
             _ => Some(0),
         }
-    };
-    let label = || Label::new(OutcomeKind::Hit).user(user).target(target).of_move(move_id).hit(1);
-    match acc {
-        None => {
-            if battle.outcomes.is_some() {
-                battle.settle_chance(label(), true, true, false);
-            }
-            true
-        }
-        Some(acc) if battle.chance_named(acc, 100, label) => true,
-        miss => {
-            // A `smartTarget` move's first miss is silent and
-            // turns `smartTarget` off.
-            if !super::order::smart_target_missed(battle) {
-                let (user_actor, target_actor) = (actor(battle, user), actor(battle, target));
-                super::moves::attr_miss(battle);
-                battle.emit(BattleEvent::Miss { user: user_actor, target: target_actor });
-            }
-            // Blunder Policy.
-            if !data.ohko && miss.is_some() {
-                super::items::consumed::after_miss(battle, user);
-            }
-            false
-        }
-    }
+    })
 }
 
 /// Showdown's accuracy stage table: `[1, 4/3, 5/3, 2, 7/3, 8/3, 3]`.
