@@ -1,5 +1,5 @@
 //! [`Battle::damage_table`]: what every Pokémon's moves would do to every
-//! foe now, without playing anything.
+//! foe now, and every Pokémon's Speed, without playing anything.
 //!
 //! It runs the engine's own steps on one scratch copy: the part of `useMove`
 //! that settles the active move (type, category, priority, abilities and
@@ -18,6 +18,8 @@
 //!   stands in its side's first empty or fainted slot, else in the first
 //!   slot, in place of the Pokémon there. At team preview everyone is
 //!   benched: each entry is one on one.
+//! - A Speed is what orders moves of one priority. Draws and effects within
+//!   that order (Quick Claw, Stall) are not in it.
 //! - Damage is that of a hit, before it is limited to the HP left, without a
 //!   critical hit unless one is certain.
 //!
@@ -88,16 +90,27 @@ pub struct DamageTable {
     /// By the user's side, its team position, the move slot and the foe's
     /// team position.
     pub entries: [[[[DamageEntry; MAX_TEAM]; MAX_MOVES]; MAX_TEAM]; 2],
+    /// By side and team position: the Speed actions are ordered by (higher
+    /// first), so Trick Room is in it. 0 where there is none, but only
+    /// `speed_marks` says so for certain.
+    pub speed: [[i32; MAX_TEAM]; 2],
+    /// [`DamageMark::Calculated`] for each Speed, or
+    /// [`DamageMark::Nothing`] for a fainted or no Pokémon.
+    pub speed_marks: [[DamageMark; MAX_TEAM]; 2],
 }
 
 impl DamageTable {
-    pub(crate) const NOTHING: DamageTable =
-        DamageTable { entries: [[[[DamageEntry::NOTHING; MAX_TEAM]; MAX_MOVES]; MAX_TEAM]; 2] };
+    pub(crate) const NOTHING: DamageTable = DamageTable {
+        entries: [[[[DamageEntry::NOTHING; MAX_TEAM]; MAX_MOVES]; MAX_TEAM]; 2],
+        speed: [[0; MAX_TEAM]; 2],
+        speed_marks: [[DamageMark::Nothing; MAX_TEAM]; 2],
+    };
 }
 
 impl Battle {
     /// The middle-roll damage and hit chance of every move of every Pokémon
-    /// against every foe, in the current state. Team positions are those of
+    /// against every foe, and every Pokémon's Speed, in the current state.
+    /// Team positions are those of
     /// [`SideState::team`](crate::state::SideState): the active Pokémon
     /// first.
     ///
@@ -142,6 +155,13 @@ fn fill(home: &BattleState, mut b: Battle, table: &mut DamageTable) {
         // The active Pokémon, then each benched one in turn.
         for n in board.lineups(side) {
             board.bring_in(side, n);
+            for (slot, at) in board.newcomers(side, n) {
+                let user = Position::new(side, slot as u8);
+                let id = board.b.state.at(user).expect("a live Pokémon").id;
+                table.speed[side.index()][at] = super::mon_action_speed(&mut board.b, queue::MonRef { side, id });
+                table.speed_marks[side.index()][at] = DamageMark::Calculated;
+                undo_draws(&mut board.b);
+            }
             let mut settled = [const { [const { None::<Settled> }; MAX_MOVES] }; MAX_ACTIVE];
             for m in board.lineups(foes) {
                 let foe = |slot: usize| if m == 0 { slot } else { m - 1 };
